@@ -1,0 +1,426 @@
+---
+# The desktop's in-browser viewer, voxl, built from its pinned source tarball with the
+# image's own Rust toolchain (rustup, provision-loaded-runtimes.yml) and installed root-owned
+# in voxl_dir, with /usr/local/bin/voxl a symlink to it. Pin and paths: voxl_* in
+# distros/tier-defaults.yml; the distro file turns it on (install_desktop_viewer) and lists
+# what it links and what builds it. Included from provision-loaded-agents.yml where
+# golden_desktop holds. Debian and Ubuntu only for now. Nothing is enabled or started.
+# Beside it, in desktop_doc_dir: the licence texts, a manifest of what was built with what,
+# and SOURCES, which names the public tag holding its complete corresponding source.
+
+- name: Load tier defaults (the viewer's pin)
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/distros/tier-defaults.yml"
+
+- name: Refuse a viewer pin of the wrong shape or under the cooldown
+  ansible.builtin.script:
+    cmd: >-
+      {{ playbook_dir }}/roles/boot-build-vm/files/check-viewer-pin.sh
+      {{ desktop_viewer_version | quote }} {{ desktop_viewer_sha256 | quote }} {{ desktop_viewer_published | quote }}
+      {{ desktop_viewer_tree_sha256 | quote }} {{ desktop_viewer_patch_level | string | quote }}
+      {{ voxl_protocol_key | quote }} {{ tool_cooldown_hours | int | string | quote }}
+  changed_when: false
+
+- name: Install the viewer's runtime libraries
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      [ "{{ distro_family }}" = debian ] || { echo "no desktop viewer build for {{ distro_family }} yet" >&2; exit 1; }
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends {{ desktop_viewer_packages | join(' ') }}
+  args:
+    executable: /bin/bash
+  register: _viewer_runtime
+  retries: 3
+  delay: 10
+  until: _viewer_runtime.rc == 0
+  changed_when: "'0 newly installed' not in _viewer_runtime.stdout"
+
+# A re-run with the same pin keeps what is installed: the manifest names the tarball's and
+# the vendored tree's checksums and the patch level it was built from. A record of the
+# packages before a build (/var/lib/cove-build/packages-before) that is still there means that
+# build did not finish.
+- name: Read which viewer is installed
+  ansible.builtin.shell:
+    cmd: |
+      m={{ desktop_doc_dir | quote }}/voxl-manifest
+      [ ! -e /var/lib/cove-build/packages-before ] && [ -x {{ voxl_dir | quote }}/voxl ] && grep -qx 'crate_sha256={{ desktop_viewer_sha256 }}' "$m" \
+        && grep -qx 'vendor_sha256={{ desktop_viewer_tree_sha256 }}' "$m" && grep -qx 'patch_level={{ desktop_viewer_patch_level }}' "$m" \
+        && echo current || echo build
+  args:
+    executable: /bin/bash
+  register: _viewer_state
+  changed_when: false
+
+- name: Build the viewer
+  when: _viewer_state.stdout == 'build'
+  environment:
+    PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    RUSTUP_HOME: /usr/local/rustup
+    RUSTUP_TOOLCHAIN: stable
+    RUSTUP_AUTO_INSTALL: "0"
+  block:
+    # Only the image's shared toolchain (/usr/local/rustup, rustup's own home for every user,
+    # provision-loaded-runtimes.yml) is used, and the throwaway uid the build drops to must be
+    # able to run it. An image built before it has cargo as a link into /root/.cargo; with
+    # RUSTUP_TOOLCHAIN set, rustup would then try to install an unpinned stable over the network.
+    # Refused here, before any cargo call.
+    - name: Refuse an image without the shared Rust toolchain
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          t=$(ls -d /usr/local/rustup/toolchains/stable-* 2>/dev/null | head -n 1) || true
+          refuse() { echo "this image has no shared Rust toolchain a user other than root can run ($1): the desktop viewer builds only with /usr/local/rustup/toolchains/stable-* and never lets rustup install one; rebuild the image, or use a VM made from a current loaded image" >&2; exit 1; }
+          [ -n "$t" ] || refuse "no /usr/local/rustup/toolchains/stable-*"
+          for f in /usr/local/bin/cargo "$t/bin/cargo" "$t/bin/rustc"; do
+            setpriv --reuid 65534 --regid 65534 --clear-groups test -x "$f" || refuse "uid 65534 cannot run $f"
+          done
+          echo "shared toolchain: $t"
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    # The packages installed before the build's own: the ones the build adds are removed
+    # again below. Kept in /var/lib/cove-build (root's, mode 0700), which a reboot does not
+    # clear and the cleanup removes. A record left by a run that failed before removing them is
+    # kept: it was made before they came.
+    - name: Record the installed packages, then install the viewer's build packages
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          before=/var/lib/cove-build/packages-before
+          install -d -o root -g root -m 0700 /var/lib/cove-build
+          if [ ! -s "$before" ]; then
+            dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk '$1 == "ii" {print $2}' | LC_ALL=C sort > "$before.tmp"
+            mv -f "$before.tmp" "$before"
+          fi
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends {{ desktop_viewer_build_packages | join(' ') }}
+      args:
+        executable: /bin/bash
+      register: _viewer_build_pkgs
+      retries: 3
+      delay: 10
+      until: _viewer_build_pkgs.rc == 0
+      changed_when: true
+
+    # The network is used here only: the tarball, checked against its pin, and the crates
+    # its Cargo.lock names (cargo checks each against the lock's checksum), vendored into one
+    # tree whose hash must match the pin. On disk, not /tmp (Debian's /tmp is a small tmpfs), and
+    # not /var/tmp: it is world-writable, so cargo and rustup, run as root, would read a
+    # .cargo/config.toml or rust-toolchain.toml another user planted there.
+    # /var/lib/cove-voxl-build is root's and cannot be written by anyone else; mode 0711 so the
+    # build's throwaway uid can reach its own copy of the source below it (fetch-home stays 0700).
+    - name: Fetch the viewer's source and vendor its dependencies
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          umask 022
+          W=/var/lib/cove-voxl-build
+          rm -rf "$W" && install -d -o root -g root -m 0711 "$W" && mkdir -m 700 "$W/fetch-home"
+          curl -fsSL -o "$W/voxl.crate" {{ voxl_url | quote }}
+          echo "{{ desktop_viewer_sha256 }}  $W/voxl.crate" | sha256sum -c --quiet -
+          tar xzf "$W/voxl.crate" -C "$W" --no-same-owner
+          S="$W/voxl-server-{{ desktop_viewer_version }}"
+          grep -q '"sha1": "{{ voxl_commit }}"' "$S/.cargo_vcs_info.json" || { echo "the tarball is not from commit {{ voxl_commit }}" >&2; exit 1; }
+          cd "$S"
+          CARGO_HOME="$W/fetch-home" cargo vendor --quiet --locked --versioned-dirs "$W/vendor" >/dev/null
+          got=$(cd "$W/vendor" && find . -type f ! -name .cargo-checksum.json -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          [ "$got" = {{ desktop_viewer_tree_sha256 | quote }} ] || { echo "the vendored tree's sha256 is $got, not the pinned {{ desktop_viewer_tree_sha256 }}" >&2; exit 1; }
+          echo "vendored $(ls "$W/vendor" | wc -l) crates, tree sha256 $got"
+      args:
+        executable: /bin/bash
+      register: _viewer_fetch
+      retries: 2
+      delay: 10
+      until: _viewer_fetch.rc == 0
+      changed_when: true
+
+    # In a network namespace of its own (no interface but a down loopback), with an empty
+    # CARGO_HOME and cargo's --frozen: nothing can be fetched. The sources are replaced with
+    # the vendored tree by the source folder's .cargo/config.toml. The compile runs voxl's
+    # build.rs and every locked crate's build scripts and proc-macros, so it runs as the throwaway
+    # uid 65534 (setpriv, the way the check below runs the viewer; kept rather than a dedicated
+    # uid because the toolchain check above and the viewer check below use it too, and nothing
+    # else on the image runs as it), on a copy of the source that uid owns, with only its own
+    # build folders writable: the pristine source and the vendored tree stay root's. It also
+    # runs in a PID namespace of its own (unshare -p -f, with /proc remounted), where cargo is
+    # pid 1: when cargo exits, the kernel kills every process the build left, so none can outlive
+    # the build and change a file after the checks below. --no-new-privs stops it gaining
+    # privilege through a setuid program. A mount namespace gives it an empty /tmp and
+    # /var/tmp (tmpfs), so it plants nothing there that another step could read. voxl's release
+    # profile keeps debug info; it is dropped here (stripped, about 3.6 MB).
+    # --kill-child does not reach cargo past setpriv (the kernel clears the parent-death signal
+    # when the credentials change); it matters only if the run is aborted, and no install follows
+    # an abort. The finished binary is checked and copied to a file only root can write once the
+    # namespace has exited, so every process of the build is dead; the install step reads that
+    # copy and never a path the build's uid owns. A process of uid 65534 started outside the
+    # namespace (a pin bump on a live VM) is not covered by that, so the step refuses, before the
+    # checks and the copy, if any process of that uid exists. Matched by uid, not by name.
+    # A hardlink to a root file passes -f, ! -L and realpath, so the link count and owner are
+    # checked too.
+    - name: Build the viewer offline from the vendored tree
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          W=/var/lib/cove-voxl-build
+          S="$W/voxl-server-{{ desktop_viewer_version }}"
+          B="$W/build/voxl-server-{{ desktop_viewer_version }}"
+          mkdir -p "$S/.cargo"
+          printf '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "%s"\n' "$W/vendor" > "$S/.cargo/config.toml"
+          rm -rf "$W/build" "$W/target" "$W/build-home"
+          mkdir "$W/build" "$W/target" "$W/build-home"
+          cp -a "$S" "$B"
+          chown -R 65534:65534 "$W/build" "$W/target" "$W/build-home"
+          cd "$B"
+          unshare -n -p -f --kill-child --mount-proc sh -c 'mount -t tmpfs -o mode=1777 tmpfs /tmp && mount -t tmpfs -o mode=1777 tmpfs /var/tmp && exec "$@"' sh \
+            setpriv --no-new-privs --reuid 65534 --regid 65534 --clear-groups \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$W/build-home" \
+            RUSTUP_HOME=/usr/local/rustup RUSTUP_TOOLCHAIN=stable RUSTUP_AUTO_INSTALL=0 \
+            CARGO_HOME="$W/build-home" CARGO_TARGET_DIR="$W/target" \
+            CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols \
+            cargo build --release --frozen --bin voxl
+          fetched=$(find "$W/build-home/registry" "$W/build-home/git" -type f ! -name CACHEDIR.TAG 2>/dev/null | head -n 5) || true
+          [ -z "$fetched" ] || { echo "the offline build fetched into its empty CARGO_HOME: $fetched" >&2; exit 1; }
+          # Every process of the build is gone now (its PID namespace has ended).
+          bin="$W/target/release/voxl"
+          left=$(ps -u 65534 -o pid= || true)
+          [ -z "${left//[[:space:]]/}" ] || { echo "processes of uid 65534 are running (pids: $left); not copying a file they could swap" >&2; exit 1; }
+          [ "$(stat -c '%h %u' "$bin")" = "1 65534" ] || { echo "$bin is not a single-link file owned by the build's uid 65534" >&2; exit 1; }
+          [ -f "$bin" ] && [ ! -L "$bin" ] && [ "$(realpath "$bin")" = "$W/target/release/voxl" ] || { echo "the build did not leave a plain file at $bin" >&2; exit 1; }
+          rm -f "$W/voxl.built" && install -o root -g root -m 0755 -T "$bin" "$W/voxl.built"
+          echo "built offline as uid 65534: $(rustc -V); $(cargo -V); CARGO_HOME holds: $(ls -A "$W/build-home" | tr '\n' ' ')"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Install the viewer, its licence texts, manifest and source offer
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          umask 022
+          W=/var/lib/cove-voxl-build
+          S="$W/voxl-server-{{ desktop_viewer_version }}"
+          D={{ voxl_dir | quote }}
+          doc={{ desktop_doc_dir | quote }}
+          install -d -o root -g root -m 0755 "$D" "$doc"
+          # The one file the build produced, checked and copied by root in the build step after
+          # the build's processes were gone; this reads root's copy only.
+          [ -f "$W/voxl.built" ] && [ ! -L "$W/voxl.built" ] || { echo "the build left no $W/voxl.built" >&2; exit 1; }
+          install -o root -g root -m 0755 "$W/voxl.built" "$D/voxl"
+          ln -sfn "$D/voxl" /usr/local/bin/voxl
+          # A pin bump on a live VM leaves the old version's folder beside the new one: remove it.
+          [ "$(basename "$(dirname "$D")")" = voxl ] || { echo "$D is not inside a folder named voxl; not removing old versions" >&2; exit 1; }
+          find "$(dirname "$D")" -mindepth 1 -maxdepth 1 ! -path "$D" -exec rm -rf {} +
+          rm -rf "$doc/crates" && install -d -m 0755 "$doc/crates"
+          install -m 0644 "$S/LICENSE" "$doc/voxl-LICENSE"
+          install -m 0644 "$S/web/inter-LICENSE.txt" "$doc/voxl-inter-font-LICENSE.txt"
+          install -m 0644 /usr/share/common-licenses/GPL-2 "$doc/GPL-2"
+          x264={{ desktop_viewer_packages | select('match', '^libx264-') | first | quote }}
+          install -m 0644 "/usr/share/doc/$x264/copyright" "$doc/x264-copyright"
+          # Every crate built for this machine, with its licence and its licence files.
+          cd "$S"
+          # Root's own empty CARGO_HOME, not the build's: the build's is owned by the uid that ran
+          # the crates' build scripts, which could have left a config in it.
+          rm -rf "$W/meta-home" && install -d -o root -g root -m 0700 "$W/meta-home"
+          unshare -n env CARGO_HOME="$W/meta-home" cargo metadata --frozen --format-version 1 \
+            --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > "$W/metadata.json"
+          /usr/bin/python3 -I - "$W/metadata.json" "$W/vendor" "$doc" <<'PY'
+          import json, os, shutil, sys
+          m, vendor, doc = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+          used = {n["id"] for n in m["resolve"]["nodes"]}
+          names = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE", "COPYRIGHT")
+          with open(os.path.join(doc, "voxl-crates.tsv"), "w") as out:
+              out.write("crate\tversion\tlicence\n")
+              for p in sorted((p for p in m["packages"] if p["id"] in used), key=lambda p: (p["name"], p["version"])):
+                  nv = p["name"] + "-" + p["version"]
+                  out.write(p["name"] + "\t" + p["version"] + "\t" + (p["license"] or "see crates/" + nv) + "\n")
+                  src = os.path.join(vendor, nv)
+                  for f in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+                      if f.upper().startswith(names) and os.path.isfile(os.path.join(src, f)):
+                          os.makedirs(os.path.join(doc, "crates", nv), exist_ok=True)
+                          shutil.copyfile(os.path.join(src, f), os.path.join(doc, "crates", nv, f))
+          PY
+          {
+            echo "viewer=voxl"
+            echo "version={{ desktop_viewer_version }}"
+            echo "patch_level={{ desktop_viewer_patch_level }}"
+            echo "protocol_key={{ voxl_protocol_key }}"
+            echo "commit={{ voxl_commit }}"
+            echo "published={{ desktop_viewer_published }}"
+            echo "crate_url={{ voxl_url }}"
+            echo "crate_sha256={{ desktop_viewer_sha256 }}"
+            echo "vendor_sha256={{ desktop_viewer_tree_sha256 }}"
+            echo "rustc=$(rustc -V)"
+            echo "cargo=$(cargo -V)"
+            echo "profile=release, debug 0, strip symbols"
+            for p in {{ (desktop_viewer_packages + desktop_viewer_build_packages) | join(' ') }}; do
+              echo "package=$(dpkg-query -W -f='${binary:Package} ${Version} (source ${source:Package} ${source:Version})' "$p")"
+            done
+          } > "$doc/voxl-manifest.tmp"
+          mv -f "$doc/voxl-manifest.tmp" "$doc/voxl-manifest"
+          cat > "$doc/SOURCES" <<'EOF_SOURCES'
+          Source code for the desktop viewer in this image
+
+          /usr/local/bin/voxl is voxl {{ desktop_viewer_version }} (MIT, voxl-LICENSE), built for this image
+          from the source tarball voxl-server-{{ desktop_viewer_version }}.crate (sha256 {{ desktop_viewer_sha256 }},
+          commit {{ voxl_commit }} of https://github.com/tembo/voxl) with Cove's patch level
+          {{ desktop_viewer_patch_level }}, and the Rust crates listed in voxl-crates.tsv, each under its own
+          licence (crates/). It links the x264 encoder (GPL-2.0-or-later, x264-copyright and
+          GPL-2), so the program as built is distributed under the GPL. voxl-manifest names
+          every version it was built from and with.
+
+          Complete corresponding source
+
+          The complete corresponding source of this viewer as built (the tarball above, Cove's
+          patches to it, the vendored crates, the build steps and a manifest) is published at
+          the tag {{ voxl_protocol_key }} of Cove's public fork of voxl:
+
+            {{ voxl_source_url }}
+
+          It stays there as long as this image is distributed (GPL-3.0 section 6(d)); no request
+          is needed. The tag's README.md says what is where. The pointers below are
+          conveniences.
+
+            https://static.crates.io/crates/voxl-server/voxl-server-{{ desktop_viewer_version }}.crate
+            https://github.com/tembo/voxl/tree/{{ voxl_commit }}
+            apt-get source <source-package>=<source-version>   (x264, from voxl-manifest)
+          EOF_SOURCES
+          echo "installed $(du -sk "$D" | cut -f1) KiB in $D and $(du -sk "$doc" | cut -f1) KiB in $doc"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    # Every package the build added goes, so the image holds only what it had before plus
+    # the runtime libraries; then the installed set must be exactly what it was.
+    - name: Remove the viewer's build packages and its build folder
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          export LC_ALL=C
+          before=/var/lib/cove-build/packages-before
+          [ -s "$before" ] || { echo "no record of the packages before the build ($before)" >&2; exit 1; }
+          list() { dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk '$1 == "ii" {print $2}' | LC_ALL=C sort; }
+          added=$(list | comm -13 "$before" -)
+          [ -z "$added" ] || DEBIAN_FRONTEND=noninteractive apt-get purge -y -q $added >/dev/null
+          diff=$(list | diff "$before" -) || { echo "the installed packages differ from before the build: $diff" >&2; exit 1; }
+          rm -rf /var/lib/cove-voxl-build "$before"
+          rmdir /var/lib/cove-build 2>/dev/null || true
+          echo "removed $(echo $added | wc -w) build packages: $added"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+# As a throwaway uid that is not root (65534), with a fresh HOME and a network namespace
+# with only loopback: voxl prints its version, and, started on a private Xvfb screen with
+# sound on, its first WebSocket message (hello) says "audio": true. As root: the binary
+# links Opus and PulseAudio, every library it loads is found and owned by an installed
+# package, none of the build packages' tools is left, and the licence texts, manifest and
+# source offer are there. Nothing is left running.
+- name: Check the viewer runs for a user who is not root and reports sound
+  ansible.builtin.shell:
+    cmd: |
+      set -u
+      work=$(mktemp -d) || exit 1
+      trap 'rm -rf "$work"' EXIT
+      chmod 755 "$work"
+      mkdir "$work/home"
+      chown 65534:65534 "$work/home"
+      bin={{ voxl_dir | quote }}/voxl
+      [ "$(readlink -f /usr/local/bin/voxl)" = "$bin" ] || { echo "/usr/local/bin/voxl is not a link to $bin" >&2; exit 1; }
+      [ "$(stat -c %U:%G:%a "$bin")" = root:root:755 ] || { echo "$bin is not root's, mode 755" >&2; exit 1; }
+      libs=$(ldd "$bin") || { echo "ldd $bin failed" >&2; exit 1; }
+      for l in libopus.so libpulse-simple.so libx264.so; do
+        echo "$libs" | grep -q "$l" || { echo "$bin does not link $l" >&2; exit 1; }
+      done
+      ! echo "$libs" | grep -q 'not found' || { echo "$bin is missing a library: $libs" >&2; exit 1; }
+      for f in $(echo "$libs" | awk '$2 == "=>" {print $3} $1 ~ /^\// {print $1}'); do
+        r=$(readlink -f "$f")
+        dpkg -S "$f" >/dev/null 2>&1 || dpkg -S "$r" >/dev/null 2>&1 || dpkg -S "${r#/usr}" >/dev/null 2>&1 \
+          || { echo "$f ($r) is owned by no installed package" >&2; exit 1; }
+      done
+      echo "every library voxl loads is owned by a package: $(echo "$libs" | wc -l) libraries"
+      ! command -v esbuild >/dev/null || { echo "esbuild is still installed after the build" >&2; exit 1; }
+      for p in libclang-dev libx264-dev libopus-dev libpulse-dev libyuv-dev libxcb1-dev; do
+        ! dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii' || { echo "the build package $p is still installed" >&2; exit 1; }
+      done
+      for f in voxl-LICENSE voxl-inter-font-LICENSE.txt GPL-2 x264-copyright voxl-crates.tsv voxl-manifest SOURCES; do
+        [ -s {{ desktop_doc_dir | quote }}/"$f" ] || { echo "{{ desktop_doc_dir }}/$f is missing" >&2; exit 1; }
+      done
+      grep -qx 'version={{ desktop_viewer_version }}' {{ desktop_doc_dir | quote }}/voxl-manifest || { echo "the manifest does not name voxl {{ desktop_viewer_version }}" >&2; exit 1; }
+      cat > "$work/hello.py" <<'PY'
+      import base64, os, socket, sys
+      s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10)
+      key = base64.b64encode(os.urandom(16)).decode()
+      s.sendall(("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                 "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + "\r\n"
+                 "Authorization: Bearer " + os.environ["VOXL_PASSWORD"] + "\r\n\r\n").encode())
+      buf = b""
+      def need(n):
+          global buf
+          while len(buf) < n:
+              c = s.recv(65536)
+              if not c:
+                  sys.exit("voxl closed the connection")
+              buf += c
+          out, buf = buf[:n], buf[n:]
+          return out
+      while b"\r\n\r\n" not in buf:
+          c = s.recv(65536)
+          if not c:
+              sys.exit("voxl closed the connection")
+          buf += c
+      head, buf = buf.split(b"\r\n\r\n", 1)
+      status = head.split(b"\r\n")[0]
+      if status.split()[1:2] != [b"101"]:
+          sys.exit("no WebSocket upgrade: " + status.decode())
+      while True:
+          b0, b1 = need(2)
+          n = b1 & 127
+          n = int.from_bytes(need(2 if n == 126 else 8), "big") if n >= 126 else n
+          data = need(n)
+          if b0 & 15 == 1:
+              print(data.decode())
+              break
+      PY
+      cat > "$work/check.sh" <<'CHECK'
+      set -eu
+      cd "$HOME"
+      v=$(voxl --version)
+      [ "$v" = "voxl $1" ] || { echo "voxl --version said: $v" >&2; exit 1; }
+      echo "$v"
+      Xvfb :87 -screen 0 1280x800x24 -nolisten tcp >"$HOME/xvfb.log" 2>&1 &
+      xpid=$!
+      VOXL_PASSWORD=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+      export VOXL_PASSWORD
+      i=0; until [ -S /tmp/.X11-unix/X87 ] || [ $i -ge 50 ]; do sleep 0.2; i=$((i + 1)); done
+      DISPLAY=:87 voxl --addr 127.0.0.1 --port 6987 --audio-enabled=true --microphone-enabled=false \
+        --file-transfers=none >"$HOME/voxl.log" 2>&1 &
+      vpid=$!
+      i=0; until curl -fs http://127.0.0.1:6987/healthz >/dev/null 2>&1 || [ $i -ge 50 ]; do sleep 0.2; i=$((i + 1)); done
+      rc=0; hello=$(timeout 15 /usr/bin/python3 -I "$2" 6987) || rc=$?
+      kill "$vpid" "$xpid" 2>/dev/null; wait 2>/dev/null
+      [ "$rc" = 0 ] || { echo "no hello from voxl (rc $rc): $(tail -n 5 "$HOME/voxl.log")" >&2; exit 1; }
+      echo "hello: $hello"
+      echo "$hello" | /usr/bin/python3 -I -c 'import json, sys; h = json.load(sys.stdin); sys.exit(0 if h.get("t") == "hello" and h.get("audio") is True else "the hello does not say audio: true")'
+      CHECK
+      timeout --kill-after=5 90 unshare -n sh -c 'ip link set lo up && exec "$@"' sh \
+        env -i HOME="$work/home" PATH=/usr/local/bin:/usr/bin:/bin setpriv --reuid 65534 --regid 65534 --clear-groups \
+        sh "$work/check.sh" {{ desktop_viewer_version | quote }} "$work/hello.py" </dev/null
+  args:
+    executable: /bin/bash
+  environment:
+    PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  changed_when: false
+  failed_when: false
+  register: _viewer_check
+
+- name: Fail the build when the viewer check failed
+  ansible.builtin.fail:
+    msg: >-
+      The desktop viewer check failed, rc {{ _viewer_check.rc }}.
+      stdout: {{ _viewer_check.stdout | default('') | trim or 'none' }}.
+      stderr: {{ _viewer_check.stderr | default('') | trim or 'none' }}.
+  when: _viewer_check.rc != 0
+
+- name: Show the desktop viewer check
+  ansible.builtin.debug:
+    var: _viewer_check.stdout_lines

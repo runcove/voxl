@@ -1,0 +1,502 @@
+---
+# Shared tier definitions — included by all distro YAMLs.
+# Distro-specific overrides go in the individual distro files.
+
+# Tools installed via mise in the slim tier
+slim_mise_tools:
+  - gh@latest
+  - glab@latest
+  - ripgrep@latest
+  - fd@latest
+  - bat@latest
+  - eza@latest
+  - delta@latest
+  - starship@latest
+  - fzf@latest
+  - zoxide@latest
+  - yq@latest
+  # Pinned to 1.4.6 — upstream 1.4.7 renamed asset .tbz → .tar.gz; aqua registry
+  # still references the .tbz suffix, so 1.4.7 fails with "no asset found". Bump
+  # when the aqua registry catches up (or switch backend to ubi:).
+  - btop@1.4.6
+  # github: backend, not aqua: — the aqua registry's procs entry lists only darwin and
+  # amd64 ("unsupported env: linux/arm64"), though upstream publishes aarch64-linux.
+  - github:dalance/procs@latest
+  - dust@latest
+  - duf@latest
+  - sd@latest
+  - aqua:XAMPPRocky/tokei@12.1.2
+  - fastfetch@latest
+  # neovim installed via distro package manager (slim_packages), not mise
+  # mise's vfox backend for neovim is unreliable (HTTP 403 errors)
+
+# Tools installed via mise in the loaded tier (on top of slim)
+loaded_mise_tools:
+  - python@latest
+  - node@lts
+  - go@latest
+  - bun@latest
+  # pnpm via mise's aqua backend — node@lts ships npm but no pnpm, and
+  # any pnpm-monorepo agent hits the gap on day zero with
+  # `pnpm: command not found`. Mise install + reshim places it under
+  # /usr/local/share/mise/shims/pnpm, ahead of any npm-global install.
+  - pnpm@latest
+  - kubectl@latest
+  - helm@latest
+  - k9s@latest
+  - opentofu@latest
+  - lazygit@latest
+  - just@latest
+  - hyperfine@latest
+  - watchexec@latest
+  - dive@latest
+  - act@latest
+
+# AI agents installed in the loaded tier.
+#
+# `shared: true` marks an agent that lives in a root-owned shared place, works
+# for root and every user with no per-user setup, and has its own updater off
+# (docs/golden-images.md § Where the agents live). Its install runs with a
+# scratch HOME that is removed afterwards, so nothing of it is left in /root; it
+# puts its commands in /opt/cove/agents/<name>/bin (aider: /usr/local/bin, as
+# the uv tools do), and check-agents-shared.sh fails the build when that is not
+# true for root and for a fresh user. Every loaded agent is `shared` except
+# those tests/test-agents-shared-everywhere.sh allows, with its reason. Every
+# loaded distro, Rocky included, uses this list; a distro that sets its own
+# `loaded_agents` replaces it, and the test then requires every `shared` agent
+# here to be in that list exactly as written here.
+loaded_agents:
+  # Debian and Red Hat families: Anthropic's signed package repository. Its key
+  # is imported into a scratch keyring first: the file must hold exactly one key,
+  # whose fingerprint is the one published at https://code.claude.com/docs/en/setup,
+  # and only that key (export-minimal) is installed, never the downloaded file.
+  # Any other family: npm, into the agent's own prefix, under the package age rule.
+  # tests/test-claude-key-pin.sh runs the lines between the key-check markers.
+  - name: claude
+    shared: true
+    install_cmd: |
+      set -euo pipefail
+      A=/opt/cove/agents/claude
+      FPR=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+      # --- key check: begin ---
+      # key DEST armor|binary: download Anthropic's key, install only the pinned key.
+      key() {
+        K="$(mktemp -d)" && [ -e "$K" ] || { echo "claude: mktemp failed" >&2; exit 1; }
+        trap 'GNUPGHOME="$K/g" gpgconf --kill all >/dev/null 2>&1 || true; rm -rf "$K"' EXIT
+        mkdir -m700 "$K/g"
+        export GNUPGHOME="$K/g"
+        curl -fsSL https://downloads.claude.ai/keys/claude-code.asc -o "$K/key.asc"
+        gpg --batch --quiet --import "$K/key.asc" 2>/dev/null || { echo "claude: the signing key file does not import" >&2; exit 1; }
+        keys=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "pub" { n++; p = 1; next } p && $1 == "fpr" { f = $10; p = 0 } END { print n + 0, f }')
+        [ "$keys" = "1 $FPR" ] || { echo "claude: signing key file holds '$keys' (keys, fingerprint), want exactly one key $FPR" >&2; exit 1; }
+        if [ "$2" = armor ]; then
+          gpg --batch --armor --export --export-options export-minimal "$FPR" >"$K/out"
+        else
+          gpg --batch --export --export-options export-minimal "$FPR" >"$K/out"
+        fi
+        [ -s "$K/out" ] || { echo "claude: exporting key $FPR gave nothing" >&2; exit 1; }
+        install -D -m644 "$K/out" "$1"
+      }
+      # --- key check: end ---
+      mkdir -p "$A/bin"
+      if command -v apt-get >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -q
+        command -v gpg >/dev/null 2>&1 || apt-get install -y -q --no-install-recommends gnupg
+        key /etc/apt/keyrings/claude-code.gpg binary
+        echo 'deb [signed-by=/etc/apt/keyrings/claude-code.gpg] https://downloads.claude.ai/claude-code/apt/stable stable main' \
+          >/etc/apt/sources.list.d/claude-code.list
+        apt-get update -q
+        apt-get install -y -q claude-code
+        ln -sfn /usr/bin/claude "$A/bin/claude"
+      elif command -v dnf >/dev/null 2>&1; then
+        # dnf and rpm read the one key checked above, never a fresh download of it.
+        key /etc/pki/rpm-gpg/claude-code.asc armor
+        rpm --import /etc/pki/rpm-gpg/claude-code.asc
+        printf '%s\n' '[claude-code]' 'name=Claude Code' \
+          'baseurl=https://downloads.claude.ai/claude-code/rpm/stable' \
+          'enabled=1' 'gpgcheck=1' 'gpgkey=file:///etc/pki/rpm-gpg/claude-code.asc' \
+          >/etc/yum.repos.d/claude-code.repo
+        dnf install -y claude-code
+        ln -sfn /usr/bin/claude "$A/bin/claude"
+      else
+        npm install -g --min-release-age={{ tool_cooldown_days | int }} --prefix "$A" @anthropic-ai/claude-code
+      fi
+  # Codex and OpenCode are installed from their npm packages, so npm's own
+  # release-age rule (min-release-age, tool_cooldown_days) picks the version and
+  # refuses any package in the install younger than the rule; cove runs no date
+  # check of its own. Junie has no release-age setting and its release channel
+  # publishes no release dates, so it is installed with no cooldown. The build
+  # and the daily reinstall both run these. When the version npm picks is the one
+  # already installed, nothing is swapped in; when the install fails, the
+  # installed version stays.
+  #
+  # Codex: installed from its npm package (@openai/codex), never from the GitHub
+  # installer, whose asset npm does not date. npm refuses any package in the
+  # install younger than tool_cooldown_days, including the native binary's
+  # package (an optional dependency, which npm would skip quietly; the binary is
+  # checked for below). Each version goes to
+  # its own v.XXXXXX dir, and bin/codex and bin/codex-code-mode-host are links
+  # to the native binaries in it, swapped by a rename, so no Node is needed to
+  # run it and codex is never missing. The version dir just replaced stays: a
+  # Codex started before the swap runs from it, with the rg and bwrap beside
+  # its binary (the image has no system bwrap). Older ones go once no process
+  # runs from them (cove-prune-unused, roles/boot-build-vm/files), as Codex's
+  # own installer does; one in use stays for a later run, and a failed removal
+  # never fails the update. A user's own CODEX_HOME stays ~/.codex.
+  # Bash length expansions below sit inside Jinja raw blocks: Ansible reads a bare "{#" as a comment start.
+  - name: codex
+    shared: true
+    install_cmd: |
+      set -euo pipefail
+      A=/opt/cove/agents/codex
+      cur=$("$A/bin/codex" --version 2>/dev/null | awk '{ print $NF }') || cur=
+      mkdir -p "$A/bin"
+      S=$(mktemp -d "$A/v.XXXXXX")
+      trap '[ -z "$S" ] || rm -rf "$S"' EXIT
+      npm install -g --no-fund --no-audit --min-release-age={{ tool_cooldown_days | int }} --prefix "$S" @openai/codex
+      # Root-owned and not writable by others before anyone can reach it: an
+      # archive's uid could match a real user on a live VM. $S stays private
+      # (0700) until here, then opens for reading just before the swap.
+      chown -R -h root:root "$S"
+      chmod -R go-w "$S"
+      chmod 755 "$S"
+      mapfile -t x < <(find "$S/lib/node_modules" -path '*/vendor/*/bin/codex' -type f)
+      [ "{% raw %}${#x[@]}{% endraw %}" = 1 ] || { echo "codex: npm left {% raw %}${#x[@]}{% endraw %} native codex binaries for $(uname -m), not one" >&2; exit 1; }
+      got=$("${x[0]}" --version | awk '{ print $NF }') || got=
+      [ -n "$got" ] || { echo "codex: the native binary reports no version" >&2; exit 1; }
+      if [ "$cur" = "$got" ]; then echo "codex: $got, the newest release npm allows under its {{ tool_cooldown_days | int }}-day rule, is installed"; exit 0; fi
+      echo "codex: installing $got (installed: ${cur:-none})"
+      # The version dir bin/codex points into now, kept after the swap.
+      prev=$(readlink -f "$A/bin/codex" 2>/dev/null) || prev=
+      case $prev in "$A"/v.*/*) prev=${prev#"$A"/}; prev=$A/${prev%%/*} ;; *) prev= ;; esac
+      for n in codex codex-code-mode-host; do
+        if [ -x "${x[0]%/*}/$n" ]; then
+          ln -sfn "${x[0]%/*}/$n" "$A/bin/$n.new"
+          mv -fT "$A/bin/$n.new" "$A/bin/$n"
+        else
+          rm -f "$A/bin/$n"
+        fi
+      done
+      K=$S S=
+      old=()
+      for o in "$A"/*; do
+        [ "$o" = "$A/bin" ] || [ "$o" = "$K" ] || [ "$o" = "$prev" ] || old+=("$o")
+      done
+      [ "{% raw %}${#old[@]}{% endraw %}" = 0 ] || /usr/local/libexec/cove/prune-unused "${old[@]}" ||
+        echo "codex: removing old version dirs failed, continuing" >&2
+  # OpenCode: installed from its npm package (opencode-ai holds only OpenCode 1;
+  # OpenCode 2 is a separate package), never from opencode.ai/install, which
+  # downloads a GitHub asset npm does not date. npm refuses any package in the
+  # install younger than tool_cooldown_days, the native binary's too; its
+  # postinstall picks the binary for this CPU and libc (glibc or musl, AVX2 or
+  # baseline), the same choice the installer makes. That one binary is copied
+  # out; the npm tree is scratch. A scratch tree a killed run left behind goes
+  # at the start of the next one, unless a process runs from it.
+  - name: opencode
+    shared: true
+    install_cmd: |
+      set -euo pipefail
+      B=/opt/cove/agents/opencode/bin/opencode
+      stale=()
+      for o in "${B%/bin/*}"/npm.*; do [ ! -d "$o" ] || stale+=("$o"); done
+      [ "{% raw %}${#stale[@]}{% endraw %}" = 0 ] || /usr/local/libexec/cove/prune-unused "${stale[@]}" ||
+        echo "opencode: removing stale scratch dirs failed, continuing" >&2
+      cur=$("$B" --version 2>/dev/null) || cur=
+      mkdir -p "${B%/*}"
+      S=$(mktemp -d "${B%/bin/*}/npm.XXXXXX")
+      trap 'rm -rf "$S"' EXIT
+      npm install -g --no-fund --no-audit --min-release-age={{ tool_cooldown_days | int }} --prefix "$S" opencode-ai
+      X=$S/lib/node_modules/opencode-ai/bin/opencode.exe
+      got=$("$X" --version 2>/dev/null) || got=
+      [ -n "$got" ] || { echo "opencode: the npm package's binary reports no version" >&2; exit 1; }
+      if [ "$cur" = "$got" ]; then echo "opencode: $got, the newest release npm allows under its {{ tool_cooldown_days | int }}-day rule, is installed"; exit 0; fi
+      echo "opencode: installing $got (installed: ${cur:-none})"
+      install -D -m755 "$X" "$B.new"
+      mv -f "$B.new" "$B"
+  - name: crush
+    install_cmd: |
+      set -euo pipefail
+      RESP=$(curl -fsSL -H "Accept: application/vnd.github+json" https://api.github.com/repos/charmbracelet/crush/releases/latest)
+      V=$(printf '%s\n' "$RESP" | grep '"tag_name"' | head -n1 | sed 's/.*"v\([^"]*\)".*/\1/')
+      [ -n "$V" ] || { echo "Failed to resolve crush version"; exit 1; }
+      TMP=$(mktemp -d)
+      trap 'rm -rf "$TMP"' EXIT
+      curl -fsSL "https://github.com/charmbracelet/crush/releases/download/v${V}/crush_${V}_Linux_{{ golden_arch_names[golden_arch].crush }}.tar.gz" -o "$TMP/crush.tgz"
+      tar xzf "$TMP/crush.tgz" -C "$TMP" --strip-components=1
+      install -m755 "$TMP/crush" /usr/local/bin/crush
+  # npm -g tool installs carry the package age rule themselves (min-release-age,
+  # in days, npm 11.10 or later, which provision-loaded-agents.yml requires).
+  # A developer's own project installs keep what the package-cooldown role sets.
+  - { name: gemini, install_cmd: "npm install -g --min-release-age={{ tool_cooldown_days | int }} @google/gemini-cli" }
+  - { name: goose, install_cmd: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | CONFIGURE=false GOOSE_BIN_DIR=/usr/local/bin bash" }
+  # Same layout as the slim uv tools (tasks/install-uv-tool.yml): the venv under
+  # /opt/cove/uv, the entry point straight into /usr/local/bin, and the cooldown kept
+  # in its receipt for every later `uv tool upgrade` (the grep fails the install if not).
+  - name: aider
+    shared: true
+    install_cmd: |
+      set -eu
+      export UV_TOOL_DIR=/opt/cove/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/opt/cove/uv/python
+      mkdir -p "$UV_TOOL_DIR" "$UV_PYTHON_INSTALL_DIR"
+      /usr/local/bin/uv tool install --python 3.12 --exclude-newer 'PT{{ tool_cooldown_hours | int }}H' aider-chat
+      grep -qx 'exclude-newer-span = "PT{{ tool_cooldown_hours | int }}H"' "$UV_TOOL_DIR/aider-chat/uv-receipt.toml"
+      chmod -R a+rX /opt/cove/uv
+  - { name: pi, install_cmd: "npm install -g --min-release-age={{ tool_cooldown_days | int }} @mariozechner/pi-coding-agent" }
+  # The installer always writes to $HOME/.local: move its data dir to the shared
+  # place and re-point the absolute `current` link. The vendor's shim reads
+  # JUNIE_DATA; bin/junie sets it, and keeps the update check off, unless the
+  # caller sets either. data is a link to a data.XXXXXX dir, and each file is
+  # replaced by a rename, so a reinstall (the daily update runs this again)
+  # swaps Junie in one step: a new run finds the new version. A Junie already
+  # running keeps the files it has open and its own executable, since the data
+  # dir it runs from, the one just replaced, stays. But bin/junie exports
+  # JUNIE_DATA as the data link, not the dir, so a file it opens through
+  # JUNIE_DATA after the swap comes from the new data dir, where its own
+  # version may not exist. Older data dirs go once no process runs from them
+  # (cove-prune-unused); one in use stays for a later run, and a failed
+  # removal never fails the update.
+  - name: junie
+    shared: true
+    check: "command -v junie"
+    install_cmd: |
+      set -euo pipefail
+      A=/opt/cove/agents/junie
+      # No cooldown: Junie has no release-age setting and its release channel
+      # publishes no dates. The highest version on the release channel (the
+      # installer's own list, update-info.jsonl; the repository's many builds a
+      # day of other channels are not in it) is installed. With JUNIE_VERSION
+      # set, install.sh downloads R/download/V/junie-release-V-P.zip; the
+      # installer must say it downloaded exactly that URL, or nothing is
+      # swapped in.
+      case $(uname -m) in x86_64) P=linux-amd64 ;; aarch64) P=linux-aarch64 ;; *) echo "junie: unknown arch" >&2; exit 1 ;; esac
+      R=https://github.com/jetbrains-junie/junie/releases
+      V=$(curl -fsSL https://raw.githubusercontent.com/JetBrains/junie/main/update-info.jsonl |
+        jq -r --arg p "$P" 'select(.platform == $p) | .version' | sort -V -r -u | head -n 1)
+      [ -n "$V" ] || { echo "junie: no release listed for $P" >&2; exit 1; }
+      cur=$(readlink "$A/data/current" 2>/dev/null) || cur=
+      cur=${cur##*/}
+      if [ "$cur" = "$V" ]; then echo "junie: $V, the newest release, is installed"; exit 0; fi
+      echo "junie: installing $V (installed: ${cur:-none})"
+      L=$(mktemp)
+      trap 'rm -f "$L"' EXIT
+      curl -fsSL https://junie.jetbrains.com/install.sh | JUNIE_VERSION="$V" bash | tee "$L"
+      grep -qxF "Downloading $R/download/$V/junie-release-$V-$P.zip" "$L" ||
+        { echo "junie: the installer did not download the expected file ($R/download/$V/junie-release-$V-$P.zip)" >&2; exit 1; }
+      mkdir -p "$A/bin" "$A/libexec"
+      D=$(mktemp -d "$A/data.XXXXXX") && rmdir "$D"
+      # Root-owned and not writable by others before it moves into the shared
+      # tree: an archive's uid could match a real user on a live VM.
+      chown -R -h root:root "$HOME/.local/share/junie"
+      chmod -R go-w "$HOME/.local/share/junie"
+      mv "$HOME/.local/share/junie" "$D"
+      v=$(readlink "$D/current")
+      [ -e "$D/versions/${v##*/}" ] || { echo "junie: no current version after the move" >&2; exit 1; }
+      ln -sfn "$A/data/versions/${v##*/}" "$D/current"
+      install -m755 "$HOME/.local/bin/junie" "$A/libexec/junie.new"
+      printf '%s\n' '#!/bin/sh' \
+        '# Junie for every user: shared data, update check off unless the caller says otherwise.' \
+        ': "${JUNIE_DATA:=/opt/cove/agents/junie/data}"' \
+        ': "${JUNIE_SKIP_UPDATE_CHECK:=1}"' \
+        'export JUNIE_DATA JUNIE_SKIP_UPDATE_CHECK' \
+        'exec /opt/cove/agents/junie/libexec/junie "$@"' >"$A/bin/junie.new"
+      chmod 755 "$A/bin/junie.new"
+      # The data dir in use now, kept after the swap.
+      prev=$(readlink "$A/data" 2>/dev/null) || prev=
+      case $prev in data.*) prev=$A/$prev ;; *) prev= ;; esac
+      # A data dir from before this layout cannot be renamed over; it goes first.
+      [ ! -d "$A/data" ] || [ -L "$A/data" ] || rm -rf "$A/data"
+      ln -sfn "${D##*/}" "$A/data.link"
+      mv -fT "$A/data.link" "$A/data"
+      mv -f "$A/libexec/junie.new" "$A/libexec/junie"
+      mv -f "$A/bin/junie.new" "$A/bin/junie"
+      [ -e "$A/data/current" ] || { echo "junie: no current version after the swap" >&2; exit 1; }
+      old=()
+      for o in "$A"/data.*; do
+        [ "$o" = "$D" ] || [ "$o" = "$prev" ] || [ "$o" = "$A/data.link" ] || old+=("$o")
+      done
+      [ "{% raw %}${#old[@]}{% endraw %}" = 0 ] || /usr/local/libexec/cove/prune-unused "${old[@]}" ||
+        echo "junie: removing old data dirs failed, continuing" >&2
+
+# The one Playwright version a loaded golden carries: the playwright-core package and
+# the browser its installer fetches, so their revisions match. The golden's npm honours
+# the package cooldown (roles/package-cooldown), so a pin must be older than that.
+# The literal version is also named in docs/golden-images.md (the headless browser row) and
+# in the changelog fragment .changes/unreleased/golden-images-playwright-1-65-0.yaml: change them with it.
+playwright_version: "1.65.0"
+# The oldest Chromium an image build accepts (roles/boot-build-vm/files/check-chromium-min.sh,
+# run by provision-playwright-browser.yml): a browser on the image below it fails the
+# build. Raise it with the pin when a newer Chromium is required; it is in the loaded
+# layers' cache key.
+chromium_min_version: "157.0.8103.50"
+
+# agent-browser, from npm, driving the headless browser above (provision-agent-browser.yml).
+# The version must be older than the package cooldown, like playwright_version; the
+# integrity is the registry's `dist.integrity` for that version, checked against the
+# tarball before it is unpacked. The literal version is also named in
+# docs/golden-images.md and .changes/unreleased/root-loaded-agent-browser.yaml.
+agent_browser_version: "0.41.1"
+agent_browser_integrity: "sha512-9DhCeIhcpxu3Mj+f25Bolk6N+BT5SpOttRSZw0Ytz5MZ8zpKeVp2bv9Zxo1gajlvZE3l//rOoiRdq+qTYHBg1Q=="
+# Where the verified tarball is unpacked: root-owned and outside npm's global tree, so
+# agent-browser's own upgrade finds no install method and fails (provision-agent-browser.yml).
+agent_browser_dir: "/usr/local/lib/agent-browser/{{ agent_browser_version }}"
+
+# agent-desktop (provision-desktop-tools.yml): the GitHub release tarball for each arch,
+# checked against the sha256 in that release's checksums.txt. v1.2.0 was published
+# 2026-11-05. It has no updater, so it moves only with a rebuild. Its binary needs
+# glibc 2.35. Only distros with install_agent_desktop: true take it. The tarball holds agent-desktop and its
+# clipboard helper, which must sit in the same directory: both go in agent_desktop_dir.
+# The literal version is also named in docs/golden-images.md and
+# .changes/unreleased/root-loaded-agent-desktop.yaml; tests/test-loaded-agents-cache-key-pins.sh
+# matches the version and both sha256s literally, so a bump edits it too.
+agent_desktop_version: "1.2.0"
+agent_desktop_sha256:
+  amd64: 591ae7f4a38479dc045df97e27447c0c8b530441730ab6b990e27c813162af44
+  arm64: 68e8ebbb4f80e44485d2f1cf972943a38ee43108e2e0ce56bdfa641fd1599f68
+agent_desktop_dir: "/usr/local/lib/agent-desktop/{{ agent_desktop_version }}"
+
+# A static ffmpeg for the distros whose own ffmpeg lacks libx264 (install_static_ffmpeg:
+# true; Fedora's ffmpeg-free). BtbN's FFmpeg-Builds, the GPL build of the 8.1 release
+# branch, from the autobuild of 2026-10-31. BtbN keeps the last 14 daily builds and the
+# last build of each month for two years, so the pin is a month-end build: it stays
+# downloadable until about 2028-10. The sha256 is the release asset's digest, checked
+# before unpacking. ffmpeg and ffprobe go in /usr/local/bin. tests/test-loaded-agents-cache-key-pins.sh
+# matches both sha256s literally, so a bump edits it too. It moves only with a
+# rebuild.
+ffmpeg_static_tag: autobuild-2026-10-31-12-59
+ffmpeg_static_build: n8.1.3-27-g8dca1586f4
+ffmpeg_static_branch: "8.1"
+ffmpeg_static_sha256:
+  amd64: 41e9c565594c390622cf968d82fa4135d9e9a11d06c1515644288cbc844e3380
+  arm64: a08c0ee6e1c4e02139344b303002dcc7c37cf125d639f1fbd15dabee40fcb525
+
+# The desktop (provision-desktop-packages.yml), on a loaded image whose distro file lists
+# desktop_packages: packages and shipped config only, nothing enabled or started.
+# The Mac box skips it while this is true (build-mac-box-layers.yml sets mac_box).
+desktop_skip_mac_box: true
+# The sound server's packages enable these user units for every user who logs in; the
+# build disables them again (a unit a distro does not ship is skipped). Whatever starts the
+# desktop starts them for the desktop's own user.
+desktop_user_units_off:
+  - pipewire.socket
+  - pipewire.service
+  - pipewire-pulse.socket
+  - pipewire-pulse.service
+  - wireplumber.service
+  - filter-chain.service
+
+# The desktop's headed browsers (provision-desktop-browsers.yml), on an image where
+# golden_desktop holds: Playwright's full Chromium of playwright_version in /ms-playwright
+# (installed by provision-playwright-browser.yml beside the headless shell) and Firefox.
+# Firefox on Debian and Ubuntu comes from Mozilla's signed apt repository (distro files set
+# desktop_firefox_mozilla_apt): Ubuntu's archive firefox is a snap stub, and Debian's archive
+# has only firefox-esr. The key file is downloaded, must hold exactly one key with this
+# fingerprint (the one Mozilla publishes at
+# https://support.mozilla.org/kb/install-firefox-linux), and only that key is installed. gpg
+# reads it; where gpg is missing the build installs gnupg first, and it stays. The
+# repository is pinned above the archive for firefox*, and at -1 (never installed) for
+# every other package. Fedora's own firefox needs none of it.
+mozilla_apt_url: https://packages.mozilla.org/apt
+mozilla_apt_key_url: https://packages.mozilla.org/apt/repo-signing-key.gpg
+mozilla_apt_key_fingerprint: 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3
+# The Firefox the build installs from that repository (`firefox=<this>`), the same on Debian
+# and Ubuntu; the build fails unless it is the installed version. 160.0 was released
+# 2026-11-10. Mozilla's repository keeps only its last few releases (five, 158.0 to 160.0,
+# on 2026-11-13), so the pin must move before this one leaves it. Pinned at build time only,
+# with no apt hold: the VM's daily dist-upgrade moves Firefox on from the repository.
+desktop_firefox_version: 160.0~build1
+# Managed policy for Chromium started on the desktop: no sign-in, sync, password or
+# first-run prompts. Written to Chrome for Testing's policy folder, which Playwright's
+# x86_64 Chromium reads and not Google Chrome's or Chromium's (seen on a live build), and to
+# Chromium's, which Playwright's arm64 build, plain Chromium, reads instead (from Chromium's
+# policy paths; not yet seen on an arm64 image). Both on every arch: the same policy.
+desktop_chromium_policy:
+  BrowserSignin: 0
+  SyncDisabled: true
+  PasswordManagerEnabled: false
+  PromotionalTabsEnabled: false
+  DefaultBrowserSettingEnabled: false
+  MetricsReportingEnabled: false
+  PrivacySandboxPromptEnabled: false
+desktop_chromium_policy_dirs:
+  - /etc/opt/chrome_for_testing/policies/managed
+  - /etc/chromium/policies/managed
+# Firefox's policy, /etc/firefox/policies/policies.json, which Firefox on Linux reads ahead
+# of the policy file in its own install folder: no Firefox account, password manager,
+# first-run or post-update page, default-browser check, studies or telemetry, and no
+# updates of its own (the package manager updates it, as Mozilla's package also sets).
+# SkipTermsOfUse (top level; under UserMessaging Firefox ignores it) accepts Mozilla's Terms
+# of Use for every user, so Firefox opens on a new tab with no terms dialog (docs/design-decisions.md);
+# SkipOnboarding stays, as without it the onboarding pages come up instead.
+desktop_firefox_policy:
+  policies:
+    SkipTermsOfUse: true
+    DisableAppUpdate: true
+    DisableFirefoxAccounts: true
+    DisableFirefoxStudies: true
+    DisableTelemetry: true
+    DontCheckDefaultBrowser: true
+    OverrideFirstRunPage: ""
+    OverridePostUpdatePage: ""
+    PasswordManagerEnabled: false
+    UserMessaging:
+      ExtensionRecommendations: false
+      FeatureRecommendations: false
+      MoreFromMozilla: false
+      SkipOnboarding: true
+
+# The desktop's in-browser viewer, voxl (provision-desktop-viewer.yml), built from source
+# where golden_desktop holds and the distro file sets install_desktop_viewer. The pin is
+# the crate upstream published for tag v0.4.0 (commit 21f194f9): the same bytes are on
+# crates.io and attached to the GitHub release, and crates.io never changes a published
+# crate. desktop_viewer_sha256 is that tarball's; the build vendors its locked dependencies,
+# checks the vendored tree's hash (desktop_viewer_tree_sha256: sha256 of `sha256sum` over every file but
+# .cargo-checksum.json, in C order, run in the vendor folder) and builds offline. A build
+# refuses a release published under tool_cooldown_hours ago (cove.toml [images] tool_cooldown). desktop_viewer_patch_level counts cove's
+# own patches to it; voxl_protocol_key must be v<version>-cove.<patch level>. The literal
+# version is also named in docs/golden-images.md and
+# .changes/unreleased/root-loaded-desktop-viewer.yaml.
+desktop_viewer_version: "0.4.0"
+desktop_viewer_published: "2026-11-19T21:14:59Z"
+voxl_commit: 21f194f9e446e7073abd7bbd52e0b397c3800b42
+desktop_viewer_sha256: 502c68e3cc30aef737b4066de023f783e4bb93a0862e72c05d023256bb29e267
+voxl_url: "https://static.crates.io/crates/voxl-server/voxl-server-{{ desktop_viewer_version }}.crate"
+desktop_viewer_tree_sha256: 8ec2cef967659e9eaab3a3e21e9d223738233b30b1c7f93ec23461a002a9f5e9
+desktop_viewer_patch_level: 0
+voxl_protocol_key: "v0.4.0-cove.0"
+# The tag on Cove's public fork of voxl that carries this pin's complete corresponding source
+# (the tarball, patches, vendored crates, recipe, manifest). Its name is voxl_protocol_key, so
+# the pin check already ties it to the version and patch level; assemble-viewer-source.sh
+# (roles/boot-build-vm/files) gathers what the tag holds, and a person with push rights to the
+# fork's tags publishes it before an image carrying the pin ships. The image's SOURCES names this URL.
+voxl_source_url: "https://github.com/runcove/voxl/tree/{{ voxl_protocol_key }}"
+voxl_dir: "/usr/local/lib/voxl/{{ desktop_viewer_version }}"
+# Licence texts, the build manifest and the SOURCES notice.
+desktop_doc_dir: /usr/share/doc/cove-desktop
+
+# The daily update (tasks/provision-loaded-updates.yml, docs/golden-images.md
+# § Daily updates). topgrade is pinned: the musl release tarball for each arch,
+# hashed from the GitHub release download. v17.14.1 was published 2026-10-20.
+topgrade_version: "17.14.1"
+topgrade_sha256:
+  amd64: 04e9896bb55a36b9232532c7f7f701392fc2169ddf91155a353440198c07e278
+  arm64: 3529722b56a2bb0e95cbfcbb74b28f2ee96b48ebbd44a958081891b074d6859a
+# The shared agents whose vendors ship only an installer: the daily update runs
+# each one's install_cmd above again (cove-agent-reinstall). Claude updates with
+# the OS packages, aider with the uv tools, gemini and pi with the npm globals.
+daily_reinstall_agents: [codex, opencode, junie]
+
+# HashiCorp Vault CLI — static binary from releases.hashicorp.com
+# Version resolved from https://api.releases.hashicorp.com/v1/releases/vault/latest on 2026-04-17; bump at next golden build.
+vault_version: "2.0.0"
+
+# Python tools installed via uv in the slim tier
+slim_uv_tools:
+  - invoke
+
+slim_binaries:
+  - name: vault
+    url: "https://releases.hashicorp.com/vault/{{ vault_version }}/vault_{{ vault_version }}_linux_{{ golden_arch }}.zip"
+    dest: /usr/local/bin/vault
+    extract: zip
+    bin_path: vault

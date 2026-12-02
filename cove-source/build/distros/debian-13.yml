@@ -1,0 +1,149 @@
+---
+distro_name: debian-13
+distro_family: debian  # debian, redhat, alpine
+
+cloud_image_url: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"
+cloud_image_checksum_url: "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS"
+cloud_image_checksum_type: sha512
+cloud_image_filename: "debian-13-generic-amd64.qcow2"
+
+# Partition layout: Debian cloud images store kernel in rootfs /boot/
+rootfs_partition: 1
+kernel_partition: 1    # Debian stores kernel in rootfs /boot/
+# Debian kernel has version suffix — use glob in extract-kernel role
+kernel_path_in_image: "boot/vmlinuz-*"
+initrd_path_in_image: "boot/initrd.img-*"
+
+# CH boot cmdline — Debian cloud images are partitioned
+# init_on_alloc=0: kernel 6.x zero-fills pages on alloc — 2-3s balloon resume delay without this.
+boot_cmdline: "root=/dev/vda1 console=ttyS0 rw init_on_alloc=0 reboot=acpi i8042.noaux i8042.nomux i8042.nopnp i8042.dumbkbd panic=1 clocksource=kvm-clock no_timer_check noreplace-smp panic_print=0 no-kvmapf maxcpus=16 psi=1"
+
+# Package manager
+pkg_install_cmd: "apt-get install -y"
+pkg_update_cmd: "apt-get update"
+
+# Base packages to install
+base_packages:
+  - openssh-server
+  - cloud-init
+  - kmod
+  - rsync
+  - curl
+  - ca-certificates
+  - sudo
+
+# Standard development tools
+standard_tools:
+  - git
+  - build-essential
+  - python3
+  - python3-pip
+  - vim
+  - tmux
+  - htop
+  - jq
+  - unzip
+  - wget
+
+# Services to enable
+services_enable:
+  - ssh
+  - cloud-init
+
+# --- Slim tier additions ---
+
+slim_packages:
+  - neovim
+  - zsh
+  - socat
+  - netcat-openbsd
+  - lsof
+  - strace
+  - iproute2
+  - ncdu
+  - kitty-terminfo
+  - ncurses-term
+  - stress-ng  # Workload generator for FPR integration + smoke tests
+
+# slim_mise_tools, loaded_mise_tools, loaded_agents: inherited from tier-defaults.yml
+
+# --- Loaded tier: distro-specific packages ---
+
+loaded_packages:
+  - docker.io
+  - podman
+  - buildah
+  - skopeo
+  - git-lfs
+  - ffmpeg
+  - imagemagick
+
+# agent-desktop (provision-desktop-tools.yml): off unless the distro file turns it on;
+# Debian 13, Ubuntu 24.04 and 26.04 and Fedora 44 loaded images (and the Mac box,
+# built from ubuntu-2404) do.
+install_agent_desktop: true
+
+# The desktop's packages (provision-desktop-packages.yml), installed without recommended
+# packages and started by nothing: the xfce session (the xfce4 metapackage, which without
+# its recommended packages brings no terminal, so xfce4-terminal is named), the Xvfb screen,
+# TigerVNC (installed, never enabled), the accessibility bus and its Python bindings, and the
+# sound server. A distro without this list has no desktop.
+desktop_packages:
+  - xfce4
+  - xfce4-terminal
+  - dbus-user-session
+  - xvfb
+  - xauth
+  - tigervnc-scraping-server
+  - tigervnc-tools
+  - at-spi2-core
+  - python3-gi
+  - gir1.2-atspi-2.0
+  - pipewire
+  - pipewire-pulse
+  - wireplumber
+
+# The desktop's Firefox (provision-desktop-browsers.yml) comes from Mozilla's signed apt
+# repository, pinned above the archive (mozilla_apt_* in tier-defaults.yml).
+desktop_firefox_mozilla_apt: true
+
+# The desktop's viewer (provision-desktop-viewer.yml, pin in tier-defaults.yml): built here
+# from source, off unless the distro file turns it on. What it links stays installed; the
+# build's own packages are removed again once it is built (all but those the image already
+# had).
+install_desktop_viewer: true
+desktop_viewer_packages: [libx264-164, libopus0, libyuv0, libpulse0, libxcb1]
+desktop_viewer_build_packages: [build-essential, pkg-config, libclang-dev, esbuild, libx264-dev, libyuv-dev, libopus-dev, libpulse-dev, libxcb1-dev]
+
+# What the headless browser (provision-playwright-browser.yml) links, and the fonts
+# it renders with. Installed on every arch, an arm64 Mac box included, apart from
+# loaded_packages: that list is printed as the image's AGENTS.md summary.
+loaded_browser_packages:
+  - libasound2t64
+  - libatk-bridge2.0-0t64
+  - libatk1.0-0t64
+  - libatspi2.0-0t64
+  - libcairo2
+  - libcups2t64
+  - libdbus-1-3
+  - libdrm2
+  - libgbm1
+  - libglib2.0-0t64
+  - libnspr4
+  - libnss3
+  - libpango-1.0-0
+  - libx11-6
+  - libxcb1
+  - libxcomposite1
+  - libxdamage1
+  - libxext6
+  - libxfixes3
+  - libxkbcommon0
+  - libxrandr2
+  - libfontconfig1
+  - libfreetype6
+  - fontconfig
+  - fonts-liberation
+  - fonts-noto-core
+  - fonts-noto-color-emoji
+  - fonts-noto-cjk

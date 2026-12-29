@@ -19,6 +19,7 @@ install -m 0755 /work/target/release/voxl "$T/$V/voxl"
 install -m 0644 "$S/LICENSE" "$T/$V/LICENSE"
 install -m 0644 "$S/web/inter-LICENSE.txt" "$T/$V/inter-font-LICENSE.txt"
 install -m 0644 /usr/share/common-licenses/GPL-2 "$T/$V/GPL-2"
+install -m 0644 /usr/share/common-licenses/GPL-3 "$T/$V/GPL-3"
 install -m 0644 "/usr/share/doc/$X264/copyright" "$T/$V/x264-copyright"
 python3 -I /release/crates.py /work/metadata.json /sources/viewer/vendor "$T/$V"
 {
@@ -41,11 +42,12 @@ python3 -I /release/crates.py /work/metadata.json /sources/viewer/vendor "$T/$V"
 } > "$T/$V/manifest"
 cat > "$T/$V/SOURCES" <<EOT
 voxl $VOXL_VERSION is under the MIT licence (LICENSE), and so on for each crate in it (crates.tsv, crates/).
-It links the x264 encoder (GPL-2.0-or-later: x264-copyright, GPL-2), so this program as built is
-distributed under the GPL.
+It links the x264 encoder (GPL-2.0-or-later: x264-copyright, GPL-2), and some of its crates are under
+Apache-2.0 only, which goes together with version 3 of the GPL and not with version 2. So this program as
+built is distributed under the GPL, version 3 (GPL-3).
 
 Its complete corresponding source, with the crates and the scripts that built it, is the file
-voxl-source.tar.gz of the same release:
+voxl-source.tar.gz of the same release, and that of x264 the file x264-$DISTRO-source.tar.gz:
   $VOXL_REPO/releases/tag/$RELEASE
 The libraries it links are the distribution's own packages; "manifest" names the version of each and
 of its source package (apt-get source <source>=<version>, or snapshot.debian.org and snapshot.ubuntu.com).
@@ -83,6 +85,8 @@ mkdir -p "$T/src/xvfb-$DISTRO-source" "$T/src/voxl-source"
 for d in "$T/src/xvfb-$DISTRO-source" "$T/src/voxl-source"; do cp -r /release "$d/release"; cp /pins.env "$d/release/pins.env"; done
 cp -r /sources/xvfb/. "$T/src/xvfb-$DISTRO-source/"
 pack "xvfb-$DISTRO-source.tar.gz" "$T/src" "xvfb-$DISTRO-source"
+cp -r /sources/x264 "$T/src/x264-$DISTRO-source"
+pack "x264-$DISTRO-source.tar.gz" "$T/src" "x264-$DISTRO-source"
 if [[ "$DISTRO" == "$SOURCE_DISTRO" ]]; then
     cp -r /sources/viewer/. "$T/src/voxl-source/"
     pack voxl-source.tar.gz "$T/src" voxl-source

@@ -135,7 +135,8 @@ jobs:
           (cd release && sha256sum -c --strict SHA256SUMS)
           # A draft has no tag yet, so the job "name" cannot see one that a failed upload left behind.
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | [.id, .draft, .tag_name] | @tsv' > "$RUNNER_TEMP/releases"
-          if cut -f 3 "$RUNNER_TEMP/releases" | grep -qxF -- "$RELEASE"; then
+          cut -f 3 "$RUNNER_TEMP/releases" > "$RUNNER_TEMP/names"
+          if grep -qxF -- "$RELEASE" "$RUNNER_TEMP/names"; then
             echo "::error::A release or a draft called $RELEASE exists already. Delete the draft, then run this again."
             exit 1
           fi

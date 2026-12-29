@@ -4,9 +4,10 @@
 ARG BASE
 FROM ${BASE} AS archive
 ARG ARCHIVE_DATE
-# Every package comes from the archives as they were at that moment. Ubuntu's is reached over
-# https only, and the base has no certificate authorities: for that one package the server's certificate is
-# not checked. apt checks the archive's signature every time, with the keys in the base.
+# Every package comes from the archives as they were at that moment, over https. The base has no certificate
+# authorities, so for that one package Debian's archive is asked over http, and Ubuntu's, which has https
+# only, without a check of the server's certificate. apt checks the archive's signature every time, with
+# the keys in the base.
 RUN set -eu; . /etc/os-release; rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
     entry() { printf 'Types: deb deb-src\nURIs: %s\nSuites: %s\nComponents: %s\nSigned-By: %s\nCheck-Valid-Until: no\n\n' "$@"; }; \
     case $ID in \
@@ -18,7 +19,9 @@ RUN set -eu; . /etc/os-release; rm -f /etc/apt/sources.list /etc/apt/sources.lis
     printf 'APT::Install-Recommends "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/90release; \
     apt-get -q -o Acquire::https::Verify-Peer=false update; \
     apt-get -q -y -o Acquire::https::Verify-Peer=false install ca-certificates; \
-    apt-get -q update
+    sed -i 's|^URIs: http://|URIs: https://|' /etc/apt/sources.list.d/archive.sources; \
+    if grep '^URIs: http://' /etc/apt/sources.list.d/archive.sources; then exit 1; fi; \
+    rm -rf /var/lib/apt/lists/*; apt-get -q update
 
 FROM archive AS viewer
 ARG X264

@@ -39,4 +39,12 @@ mkdir xvfb
 dsc=(xvfb/xorg-server_*.dsc)
 [[ ${#dsc[@]} == 1 ]] || die "not exactly one xorg-server .dsc for $XORG_VERSION"
 echo "$XORG_DSC_SHA256  ${dsc[0]}" | sha256sum -c -
+# The encoder the viewer links: the source package that the installed library was built from.
+mkdir x264
+x264="$(dpkg-query -W -f='${source:Package}=${source:Version}' "$X264")"
+(cd x264 && apt-get -q -o APT::Sandbox::User=root source --download-only "$x264" > /dev/null)
+dsc=(x264/x264_*.dsc)
+[[ ${#dsc[@]} == 1 ]] || die "not exactly one x264 .dsc for $x264"
+grep -qxF "Version: ${x264#*=}" "${dsc[0]}" || die "${dsc[0]} is not of version ${x264#*=}"
+echo "x264: $x264"
 chmod -R go+rX,go-w /sources

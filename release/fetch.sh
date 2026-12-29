@@ -1,0 +1,42 @@
+#!/bin/bash
+# fetch.sh <distro>: in the build container, the only step of a build with a network. Puts the sources of
+# both programs into /sources and refuses each that does not match its pin. Nothing is compiled here.
+. "$(dirname "$0")/lib.sh"
+read_pins /pins.env
+pick_distro "$1"
+cd /sources
+
+# The tag's commit: git checks what it receives against the commit's id.
+git init -q /tmp/voxl
+git -C /tmp/voxl fetch -q --depth 1 "$VOXL_REPO" "$VOXL_TAG_COMMIT"
+[[ "$(git -C /tmp/voxl rev-parse FETCH_HEAD)" == "$VOXL_TAG_COMMIT" ]] || die "the server sent another commit"
+[[ "$(git ls-remote "$VOXL_REPO" "refs/tags/$VOXL_TAG" "refs/tags/$VOXL_TAG^{}" | tail -n 1 | cut -f1)" == "$VOXL_TAG_COMMIT" ]] \
+    || die "the tag $VOXL_TAG does not point at $VOXL_TAG_COMMIT"
+mkdir viewer
+git -C /tmp/voxl archive FETCH_HEAD:cove-source | tar -x --no-same-owner -C viewer
+echo "$VOXL_CRATE_SHA256  viewer/voxl-server-$VOXL_VERSION.crate" | sha256sum -c -
+got="$(cd viewer/vendor && find . -type f ! -name .cargo-checksum.json -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+[[ "$got" == "$VOXL_TREE_SHA256" ]] || die "the crates the viewer depends on have sha256 $got, not the pinned $VOXL_TREE_SHA256"
+echo "viewer: $(find viewer/vendor -mindepth 1 -maxdepth 1 | wc -l) crates, sha256 $got"
+
+# What is compiled is the published crate, not the copy unpacked beside it; the two must agree.
+tar -xzf "viewer/voxl-server-$VOXL_VERSION.crate" --no-same-owner
+grep -q "\"sha1\": \"$VOXL_UPSTREAM_COMMIT\"" "voxl-server-$VOXL_VERSION/.cargo_vcs_info.json" || die "the crate is not from commit $VOXL_UPSTREAM_COMMIT"
+diff -r "voxl-server-$VOXL_VERSION" viewer/source || die "source/ in the tag is not the published crate"
+rm -r "voxl-server-$VOXL_VERSION"
+shopt -s nullglob
+patches=(viewer/patches/*.patch)
+if [[ "${VOXL_TAG##*.}" == 0 ]]; then
+    [[ ${#patches[@]} == 0 ]] || die "$VOXL_TAG should have no patches, and has ${#patches[@]}"
+else
+    [[ ${#patches[@]} != 0 ]] || die "$VOXL_TAG should have patches, and has none"
+fi
+
+# apt checks the archive's signature, this script the .dsc, dpkg-source every other file against the .dsc.
+echo "$XVFB_PATCH_SHA256  /release/patches/xorg-server-xtest-scroll.patch" | sha256sum -c -
+mkdir xvfb
+(cd xvfb && apt-get -q -o APT::Sandbox::User=root source --download-only "xorg-server=$XORG_VERSION" > /dev/null)
+dsc=(xvfb/xorg-server_*.dsc)
+[[ ${#dsc[@]} == 1 ]] || die "not exactly one xorg-server .dsc for $XORG_VERSION"
+echo "$XORG_DSC_SHA256  ${dsc[0]}" | sha256sum -c -
+chmod -R go+rX,go-w /sources

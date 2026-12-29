@@ -1,0 +1,141 @@
+# Builds the release that release/pins.env names, signs its checksums and publishes it on GitHub.
+#
+# THE SWITCH: the repository variable PUBLISH_RELEASE. Only the exact value "yes" switches this on; without
+# it nothing here runs. A private repository never signs: a signature puts the repository's name
+# into a public log for good.
+#
+# The work is split, so that no job that may write or sign runs anything of the build:
+#   name      reads the release's name, and whether it is out already: a release never changes
+#   build     release-build.yml: builds and tests, may write nothing
+#   sign      gets the list of checksums, and is the only one with an identity
+#   publish   gets the files and the signature, checks both, and makes the release
+#
+# ONE TRIGGER: a push to main. GitHub writes the trigger and the name of this file into the signature's
+# certificate, and those who download compare them there, so neither must change.
+name: release-publish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'release/**'
+      - '.github/workflows/release-*.yml'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
+env:
+  IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-publish.yml@refs/heads/main
+  COSIGN: https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+  COSIGN_SHA256: 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+
+jobs:
+  name:
+    name: Which release
+    if: vars.PUBLISH_RELEASE == 'yes' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.name.outputs.release }}
+      new: ${{ steps.name.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release="$(bash -c '. release/lib.sh; read_pins release/pins.env; echo "$RELEASE"')"
+          # Only "not found" means that the name is free, not any other failure.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$release" > /dev/null 2> "$RUNNER_TEMP/why"; then
+            new=no
+            echo "::notice::$release is out already. For a new release, raise RELEASE_BUILD in release/pins.env."
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/why"; then
+            new=yes
+          else
+            cat "$RUNNER_TEMP/why"; exit 1
+          fi
+          printf 'release=%s\nnew=%s\n' "$release" "$new" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: name
+    if: needs.name.outputs.new == 'yes'
+    uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+
+  sign:
+    name: Sign the checksums
+    needs: [name, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: publish
+    permissions:
+      # The only place in this repository that asks for an identity.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Sign, and check the signature
+        run: |
+          (cd release && sha256sum -c --strict SHA256SUMS)
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/cosign" "$COSIGN"
+          echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/cosign"
+          "$RUNNER_TEMP/cosign" sign-blob --yes --bundle SHA256SUMS.sigstore.json release/SHA256SUMS
+          "$RUNNER_TEMP/cosign" verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com release/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signature
+          path: SHA256SUMS.sigstore.json
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: [name, build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signature
+          path: release
+      - name: Check, and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE: ${{ needs.name.outputs.release }}
+        run: |
+          [[ "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-cove\.[0-9]+-build\.[1-9][0-9]*$ ]]
+          (cd release && sha256sum -c --strict SHA256SUMS)
+          cat > "$RUNNER_TEMP/notes.md" <<EOT
+          The voxl viewer and a patched Xvfb for Ubuntu 26.04 and Debian 13 (x86-64), with their sources.
+
+          Check the signature, then the files:
+
+              cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity $IDENTITY SHA256SUMS
+              sha256sum -c SHA256SUMS
+          EOT
+          # A draft first: nobody sees a release that lacks a file.
+          gh release create "$RELEASE" --draft --latest=false --target "$GITHUB_SHA" --title "$RELEASE" --notes-file "$RUNNER_TEMP/notes.md" release/*
+          gh release edit "$RELEASE" --draft=false

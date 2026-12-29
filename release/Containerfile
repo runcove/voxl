@@ -1,0 +1,47 @@
+# Three containers from one base: "viewer" has only what the viewer needs to run, "test" adds the
+# distribution's own Xvfb and what the checks use, "build" is where both programs are compiled.
+# build.sh gives every argument, from pins.env.
+ARG BASE
+FROM ${BASE} AS archive
+ARG ARCHIVE_DATE
+# Every package comes from the archives as they were at that moment. Ubuntu's is reached over
+# https only, and the base has no certificate authorities: for that one package the server's certificate is
+# not checked. apt checks the archive's signature every time, with the keys in the base.
+RUN set -eu; . /etc/os-release; rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
+    entry() { printf 'Types: deb deb-src\nURIs: %s\nSuites: %s\nComponents: %s\nSigned-By: %s\nCheck-Valid-Until: no\n\n' "$@"; }; \
+    case $ID in \
+      ubuntu) entry "https://snapshot.ubuntu.com/ubuntu/$ARCHIVE_DATE" "$VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-security" "main universe" /usr/share/keyrings/ubuntu-archive-keyring.gpg ;; \
+      debian) entry "http://snapshot.debian.org/archive/debian/$ARCHIVE_DATE" "$VERSION_CODENAME $VERSION_CODENAME-updates" main /usr/share/keyrings/debian-archive-keyring.gpg; \
+              entry "http://snapshot.debian.org/archive/debian-security/$ARCHIVE_DATE" "$VERSION_CODENAME-security" main /usr/share/keyrings/debian-archive-keyring.gpg ;; \
+      *) exit 1 ;; \
+    esac > /etc/apt/sources.list.d/archive.sources; \
+    printf 'APT::Install-Recommends "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/90release; \
+    apt-get -q -o Acquire::https::Verify-Peer=false update; \
+    apt-get -q -y -o Acquire::https::Verify-Peer=false install ca-certificates; \
+    apt-get -q update
+
+FROM archive AS viewer
+ARG X264
+RUN apt-get -q -y install ${X264} libopus0 libyuv0 libpulse0 libxcb1
+
+FROM viewer AS test
+RUN apt-get -q -y install xvfb xauth xinput x11-utils curl python3 iproute2 util-linux
+
+FROM archive AS build
+ARG X264
+ARG XORG_VERSION
+ARG RUST_DATE
+ARG RUST_VERSION
+ARG RUSTC_SHA256
+ARG CARGO_SHA256
+ARG RUST_STD_SHA256
+RUN apt-get -q -y install build-essential pkg-config libclang-dev esbuild libx264-dev libyuv-dev libopus-dev libpulse-dev libxcb1-dev \
+      ${X264} dpkg-dev fakeroot patch git curl python3 xz-utils \
+    && apt-get -q -y build-dep "xorg-server=${XORG_VERSION}"
+RUN set -eu; mkdir /tmp/rust; cd /tmp/rust; \
+    for c in "rustc $RUSTC_SHA256" "cargo $CARGO_SHA256" "rust-std $RUST_STD_SHA256"; do \
+      f="${c% *}-$RUST_VERSION-x86_64-unknown-linux-gnu"; \
+      curl -fsSL --retry 5 --proto =https --proto-redir =https -o "$f.tar.xz" "https://static.rust-lang.org/dist/$RUST_DATE/$f.tar.xz"; \
+      echo "${c#* }  $f.tar.xz" | sha256sum -c -; \
+      tar -xf "$f.tar.xz" --no-same-owner; "./$f/install.sh" --prefix=/usr/local --disable-ldconfig > /dev/null; \
+    done; cd /; rm -r /tmp/rust; cargo -V; rustc -V

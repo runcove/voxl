@@ -1,0 +1,89 @@
+#!/bin/bash
+# pack.sh <distro>: in the build container, without a network. Packs what compile.sh left in /work,
+# with licences, manifests and sources, into /out. The same input gives the same bytes: no times, no owners.
+. "$(dirname "$0")/lib.sh"
+read_pins /pins.env
+pick_distro "$1"
+umask 022
+T=/tmp/pack V=voxl-$DISTRO-amd64 X=xvfb-$DISTRO-amd64
+mkdir -p "$T/$V" "$T/$X"
+pack() { # <archive> <folder> <name...>
+    tar -C "$2" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --format=gnu -cf - "${@:3}" | gzip -9n > "/out/$1"
+}
+packages() { dpkg-query -W -f='package=${binary:Package} ${Version} (source ${source:Package} ${source:Version})\n' "$@"; }
+plain() { [[ -f "$1" && ! -L "$1" ]] || die "$1 is not a plain file"; }
+
+S=/work/voxl-server-$VOXL_VERSION
+plain /work/target/release/voxl
+install -m 0755 /work/target/release/voxl "$T/$V/voxl"
+install -m 0644 "$S/LICENSE" "$T/$V/LICENSE"
+install -m 0644 "$S/web/inter-LICENSE.txt" "$T/$V/inter-font-LICENSE.txt"
+install -m 0644 /usr/share/common-licenses/GPL-2 "$T/$V/GPL-2"
+install -m 0644 "/usr/share/doc/$X264/copyright" "$T/$V/x264-copyright"
+python3 -I /release/crates.py /work/metadata.json /sources/viewer/vendor "$T/$V"
+{
+    echo "program=voxl"
+    echo "release=$RELEASE"
+    echo "distribution=$DISTRO"
+    echo "version=$VOXL_VERSION"
+    echo "tag=$VOXL_TAG"
+    echo "tag_commit=$VOXL_TAG_COMMIT"
+    echo "upstream_commit=$VOXL_UPSTREAM_COMMIT"
+    echo "crate_sha256=$VOXL_CRATE_SHA256"
+    echo "vendor_sha256=$VOXL_TREE_SHA256"
+    echo "binary_sha256=$(sha256sum "$T/$V/voxl" | cut -d' ' -f1)"
+    echo "container=$BASE"
+    echo "archive_date=$ARCHIVE_DATE"
+    echo "rustc=$(rustc -V)"
+    echo "cargo=$(cargo -V)"
+    echo "profile=release, debug 0, strip symbols"
+    packages "$X264" libopus0 libyuv0 libpulse0 libxcb1 build-essential pkg-config libclang-dev esbuild libx264-dev libyuv-dev libopus-dev libpulse-dev libxcb1-dev
+} > "$T/$V/manifest"
+cat > "$T/$V/SOURCES" <<EOT
+voxl $VOXL_VERSION is under the MIT licence (LICENSE), and so on for each crate in it (crates.tsv, crates/).
+It links the x264 encoder (GPL-2.0-or-later: x264-copyright, GPL-2), so this program as built is
+distributed under the GPL.
+
+Its complete corresponding source, with the crates and the scripts that built it, is the file
+voxl-source.tar.gz of the same release:
+  $VOXL_REPO/releases/tag/$RELEASE
+The libraries it links are the distribution's own packages; "manifest" names the version of each and
+of its source package (apt-get source <source>=<version>, or snapshot.debian.org and snapshot.ubuntu.com).
+EOT
+
+plain /work/xvfb/xorg-server/debian/build/main/hw/vfb/Xvfb
+install -m 0755 /work/xvfb/xorg-server/debian/build/main/hw/vfb/Xvfb "$T/$X/Xvfb"
+install -m 0644 /release/patches/xorg-server-xtest-scroll.patch "$T/$X/"
+install -m 0644 /work/xvfb/xorg-server/debian/copyright "$T/$X/copyright"
+{
+    echo "program=Xvfb"
+    echo "release=$RELEASE"
+    echo "distribution=$DISTRO"
+    echo "source_version=$XORG_VERSION"
+    echo "source_sha256=$XORG_DSC_SHA256"
+    echo "patch_sha256=$XVFB_PATCH_SHA256"
+    echo "binary_sha256=$(sha256sum "$T/$X/Xvfb" | cut -d' ' -f1)"
+    echo "container=$BASE"
+    echo "archive_date=$ARCHIVE_DATE"
+    echo "compiler=$(gcc --version | head -n 1)"
+} > "$T/$X/manifest"
+cat > "$T/$X/SOURCES" <<EOT
+Xvfb of $DISTRO's xorg-server $XORG_VERSION, with xorg-server-xtest-scroll.patch. Licences: copyright.
+Its source, the patch and the scripts that built it are the file xvfb-$DISTRO-source.tar.gz of the same release:
+  $VOXL_REPO/releases/tag/$RELEASE
+EOT
+
+pack "$V.tar.gz" "$T" "$V"
+pack "$X.tar.gz" "$T" "$X"
+install -m 0644 "$T/$V/manifest" "/out/$V.manifest"
+install -m 0644 "$T/$X/manifest" "/out/$X.manifest"
+
+# The sources, each with the scripts and the pins of this build.
+mkdir -p "$T/src/xvfb-$DISTRO-source" "$T/src/voxl-source"
+for d in "$T/src/xvfb-$DISTRO-source" "$T/src/voxl-source"; do cp -r /release "$d/release"; cp /pins.env "$d/release/pins.env"; done
+cp -r /sources/xvfb/. "$T/src/xvfb-$DISTRO-source/"
+pack "xvfb-$DISTRO-source.tar.gz" "$T/src" "xvfb-$DISTRO-source"
+if [[ "$DISTRO" == "$SOURCE_DISTRO" ]]; then
+    cp -r /sources/viewer/. "$T/src/voxl-source/"
+    pack voxl-source.tar.gz "$T/src" voxl-source
+fi

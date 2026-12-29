@@ -1,0 +1,68 @@
+# Builds and tests what a release holds (release/README.md). May write nothing and gets no secret.
+# Runs on pull requests that touch it, by hand, and from release-publish.yml.
+name: release-build
+
+on:
+  pull_request:
+    paths:
+      - 'release/**'
+      - '.github/workflows/release-*.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build for ${{ matrix.distro }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        distro: [ubuntu-26.04, debian-13]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, pack and test
+        env:
+          DISTRO: ${{ matrix.distro }}
+        run: release/build.sh "$DISTRO" "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-${{ matrix.distro }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  collect:
+    name: Collect the files of the release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: part-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - run: release/collect.sh "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

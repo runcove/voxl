@@ -2,14 +2,14 @@
 
 A release of this repository holds, for x86-64, Ubuntu 26.04 and Debian 13:
 
-| File                              | What it is                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------- |
-| `voxl-<distro>-amd64.tar.gz`      | the viewer, its licences, the list of its crates and a manifest                       |
-| `xvfb-<distro>-amd64.tar.gz`      | the distribution's Xvfb with smooth scrolling and private screen memory               |
-| `*.manifest`                      | what each was built from; `source_version` is the exact X server source               |
-| `voxl-source.tar.gz`              | complete source of the viewer: crate, patches, every crate it needs, these scripts    |
-| `xvfb-<distro>-source.tar.gz`     | complete source of that Xvfb: the distribution's source package, patch, these scripts |
-| `SHA256SUMS`, `*.sigstore.json`   | checksums of all files, and their keyless signature (cosign)                          |
+| File                            | What it is                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------------- |
+| `voxl-<distro>-amd64.tar.gz`    | the viewer, its licences, the list of its crates and a manifest                       |
+| `xvfb-<distro>-amd64.tar.gz`    | the distribution's Xvfb with smooth scrolling and private screen memory               |
+| `*.manifest`                    | what each was built from; `source_version` is the exact X server source               |
+| `voxl-source.tar.gz`            | complete source of the viewer: crate, patches, every crate it needs, these scripts    |
+| `xvfb-<distro>-source.tar.gz`   | complete source of that Xvfb: the distribution's source package, patch, these scripts |
+| `SHA256SUMS`, `*.sigstore.json` | checksums of all files, and their keyless signature (cosign)                          |
 
 Use an Xvfb only where the distribution's own `xvfb` package has the same source version.
 The viewer as built links x264, so it is distributed under the GPL.

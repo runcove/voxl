@@ -127,7 +127,18 @@ jobs:
           RELEASE: ${{ needs.name.outputs.release }}
         run: |
           [[ "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-cove\.[0-9]+-build\.[1-9][0-9]*$ ]]
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/cosign" "$COSIGN"
+          echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/cosign"
+          "$RUNNER_TEMP/cosign" verify-blob --bundle release/SHA256SUMS.sigstore.json --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com release/SHA256SUMS
           (cd release && sha256sum -c --strict SHA256SUMS)
+          # A draft has no tag yet, so the job "name" cannot see one that a failed upload left behind.
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | [.id, .draft, .tag_name] | @tsv' > "$RUNNER_TEMP/releases"
+          if cut -f 3 "$RUNNER_TEMP/releases" | grep -qxF -- "$RELEASE"; then
+            echo "::error::A release or a draft called $RELEASE exists already. Delete the draft, then run this again."
+            exit 1
+          fi
           cat > "$RUNNER_TEMP/notes.md" <<EOT
           The voxl viewer and a patched Xvfb for Ubuntu 26.04 and Debian 13 (x86-64), with their sources.
 
@@ -138,4 +149,7 @@ jobs:
           EOT
           # A draft first: nobody sees a release that lacks a file.
           gh release create "$RELEASE" --draft --latest=false --target "$GITHUB_SHA" --title "$RELEASE" --notes-file "$RUNNER_TEMP/notes.md" release/*
+          (cd release && find . -maxdepth 1 -type f -printf '%f %s\n' | LC_ALL=C sort) > "$RUNNER_TEMP/want"
+          gh release view "$RELEASE" --json assets --jq '.assets[] | select(.state == "uploaded") | "\(.name) \(.size)"' | LC_ALL=C sort > "$RUNNER_TEMP/have"
+          diff "$RUNNER_TEMP/want" "$RUNNER_TEMP/have"
           gh release edit "$RELEASE" --draft=false

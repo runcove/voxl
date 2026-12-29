@@ -15,6 +15,19 @@ A release of this repository holds, for x86-64, Ubuntu 26.04 and Debian 13:
 Use an Xvfb only where the distribution's own `xvfb` package has the same source version.
 The viewer as built links x264, so it is distributed under the GPL, version 3.
 
+## Check a download
+
+Download `SHA256SUMS` and `SHA256SUMS.sigstore.json` beside the files you need, then, with
+[cosign](https://github.com/sigstore/cosign):
+
+    cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        --certificate-identity https://github.com/runcove/voxl/.github/workflows/release-publish.yml@refs/heads/main \
+        SHA256SUMS
+    sha256sum --check --ignore-missing SHA256SUMS
+
+The first command shows that this repository's `main` made the list, the second that your files are the ones on it.
+
 ## Build it
 
     release/build.sh ubuntu-26.04 /tmp/work /tmp/out

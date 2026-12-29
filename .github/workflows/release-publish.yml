@@ -141,7 +141,7 @@ jobs:
             exit 1
           fi
           cat > "$RUNNER_TEMP/notes.md" <<EOT
-          The voxl viewer and a patched Xvfb for Ubuntu 26.04 and Debian 13 (x86-64), with their sources.
+          The voxl viewer and a patched Xvfb for Ubuntu 26.04, Debian 13 and Fedora 44 (x86-64), with their sources.
 
           Check the signature, then the files:
 

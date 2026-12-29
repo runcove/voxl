@@ -1,0 +1,65 @@
+# The same three containers as in Containerfile, for Fedora. build.sh gives every argument, from pins.env.
+ARG BASE
+FROM ${BASE} AS archive
+ARG TREE
+ARG TREE_SHA256
+# Every package comes from the tree Fedora published on the day of the release, which never changes; the base is
+# brought to the same state. The pin is the checksum of the tree's index, which leads by checksums to that of every
+# package. After the check dnf may not fetch the index again. dnf checks each package's signature
+# too, with the keys in the base. The base's ca-certificates stays: an older one cannot replace it.
+RUN set -eu; mkdir /etc/tree.repos.d; \
+    printf '[main]\nreposdir=/etc/tree.repos.d\ninstall_weak_deps=False\nbest=True\nskip_if_unavailable=False\nretries=20\n' > /etc/dnf/dnf.conf; \
+    printf '[tree]\nname=tree\nbaseurl=%s/x86_64/os/\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-x86_64\n' "$TREE" > /etc/tree.repos.d/tree.repo; \
+    rm -rf /var/cache/libdnf5; dnf -q makecache; \
+    echo "$TREE_SHA256  $(ls /var/cache/libdnf5/tree-*/repodata/repomd.xml)" | sha256sum -c -; \
+    echo 'cacheonly=metadata' >> /etc/dnf/dnf.conf; \
+    dnf -y --exclude=ca-certificates distro-sync
+
+# What that tree does not have: the encoder, from RPM Fusion, and the X server's update, from Fedora's build system.
+FROM archive AS rpms
+ARG X264_TREE
+ARG X264_VERSION
+ARG X264_KEY
+ARG X264_SHA256
+ARG X264_DEVEL_SHA256
+ARG XORG_URL
+ARG XORG_VERSION
+ARG XORG_KEY
+ARG XVFB_SHA256
+ARG XVFB_COMMON_SHA256
+COPY get-rpm.sh /
+RUN set -eu; dnf -y install distribution-gpg-keys; mkdir -p /rpms/viewer /rpms/test /rpms/build; \
+    cd /rpms/viewer; /get-rpm.sh "$X264_KEY" "$X264_SHA256" "$X264_TREE/x86_64/os/Packages/x/x264-libs-$X264_VERSION.x86_64.rpm"; \
+    cd /rpms/build; /get-rpm.sh "$X264_KEY" "$X264_DEVEL_SHA256" "$X264_TREE/x86_64/os/Packages/x/x264-devel-$X264_VERSION.x86_64.rpm"; \
+    cd /rpms/test; /get-rpm.sh "$XORG_KEY" "$XVFB_SHA256" "$XORG_URL/x86_64/xorg-x11-server-Xvfb-$XORG_VERSION.x86_64.rpm"; \
+    /get-rpm.sh "$XORG_KEY" "$XVFB_COMMON_SHA256" "$XORG_URL/x86_64/xorg-x11-server-common-$XORG_VERSION.x86_64.rpm"
+
+FROM archive AS viewer
+RUN --mount=type=bind,from=rpms,source=/rpms,target=/rpms dnf -y install /rpms/viewer/*.rpm opus libyuv pulseaudio-libs libxcb
+
+FROM viewer AS test
+RUN --mount=type=bind,from=rpms,source=/rpms,target=/rpms dnf -y install /rpms/test/*.rpm xorg-x11-xauth xinput xdpyinfo curl python3 gawk util-linux
+
+FROM archive AS build
+ARG XORG_URL
+ARG XORG_VERSION
+ARG XORG_KEY
+ARG XORG_SOURCE_SHA256
+ARG RUST_DATE
+ARG RUST_VERSION
+ARG RUSTC_SHA256
+ARG CARGO_SHA256
+ARG RUST_STD_SHA256
+COPY get-rpm.sh /
+RUN --mount=type=bind,from=rpms,source=/rpms,target=/rpms set -eu; \
+    dnf -y install /rpms/viewer/*.rpm /rpms/build/*.rpm gcc gcc-c++ make pkgconf-pkg-config clang-devel golang-github-evanw-esbuild \
+      libyuv-devel opus-devel pulseaudio-libs-devel libxcb-devel rpm-build dnf5-plugins distribution-gpg-keys patch git-core curl python3 xz; \
+    mkdir /tmp/xorg; cd /tmp/xorg; /get-rpm.sh "$XORG_KEY" "$XORG_SOURCE_SHA256" "$XORG_URL/src/xorg-x11-server-$XORG_VERSION.src.rpm"; \
+    dnf -y builddep "./xorg-x11-server-$XORG_VERSION.src.rpm"; cd /; rm -r /tmp/xorg
+RUN set -eu; mkdir /tmp/rust; cd /tmp/rust; \
+    for c in "rustc $RUSTC_SHA256" "cargo $CARGO_SHA256" "rust-std $RUST_STD_SHA256"; do \
+      f="${c% *}-$RUST_VERSION-x86_64-unknown-linux-gnu"; \
+      curl -fsSL --retry 5 --proto =https --proto-redir =https -o "$f.tar.xz" "https://static.rust-lang.org/dist/$RUST_DATE/$f.tar.xz"; \
+      echo "${c#* }  $f.tar.xz" | sha256sum -c -; \
+      tar -xf "$f.tar.xz" --no-same-owner; "./$f/install.sh" --prefix=/usr/local --disable-ldconfig > /dev/null; \
+    done; cd /; rm -r /tmp/rust; cargo -V; rustc -V

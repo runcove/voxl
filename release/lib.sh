@@ -5,7 +5,7 @@ export LC_ALL=C
 trap 'echo "${0##*/}: a command failed at line $LINENO (exit $?)" >&2' ERR
 die() { echo "${0##*/}: $*" >&2; exit 1; }
 
-DISTROS=(ubuntu-26.04 debian-13)
+DISTROS=(ubuntu-26.04 debian-13 fedora-44)
 # The viewer's source is the same for every distribution; the build of this one packs it.
 # shellcheck disable=SC2034 # read by pack.sh
 SOURCE_DISTRO=ubuntu-26.04
@@ -22,7 +22,10 @@ read_pins() { # <file>
     for n in VOXL_TAG_COMMIT VOXL_UPSTREAM_COMMIT; do
         [[ "${!n}" =~ ^[0-9a-f]{40}$ ]] || die "$n is not a full commit id"
     done
-    for n in UBUNTU_2604_BASE DEBIAN_13_BASE; do
+    for n in FEDORA_44_KEY FEDORA_44_X264_KEY; do
+        [[ "${!n}" =~ ^[0-9A-F]{40}$ ]] || die "$n is not a full fingerprint"
+    done
+    for n in UBUNTU_2604_BASE DEBIAN_13_BASE FEDORA_44_BASE; do
         [[ "${!n}" =~ @sha256:[0-9a-f]{64}$ ]] || die "$n does not name its container by digest"
     done
     v="${VOXL_VERSION//./\\.}"
@@ -33,12 +36,26 @@ read_pins() { # <file>
     RELEASE="$VOXL_TAG-build.$RELEASE_BUILD"
 }
 
-pick_distro() { # <distro>: sets DISTRO, BASE, XORG_VERSION, XORG_DSC_SHA256 and X264
-    DISTRO=$1
+pick_distro() { # <distro>: sets DISTRO, FAMILY, BASE, XORG_VERSION, XORG_SOURCE_SHA256 and X264; CONTAINERFILE and its ARGS
+    DISTRO=$1 FAMILY=debian CONTAINERFILE=Containerfile
+    ARGS=(BASE ARCHIVE_DATE X264 XORG_VERSION RUST_DATE RUST_VERSION RUSTC_SHA256 CARGO_SHA256 RUST_STD_SHA256)
     # shellcheck disable=SC2034 # read by the scripts that source this
     case $DISTRO in
-        ubuntu-26.04) BASE=$UBUNTU_2604_BASE XORG_VERSION=$UBUNTU_2604_XORG_VERSION XORG_DSC_SHA256=$UBUNTU_2604_XORG_DSC_SHA256 X264=libx264-165 ;;
-        debian-13) BASE=$DEBIAN_13_BASE XORG_VERSION=$DEBIAN_13_XORG_VERSION XORG_DSC_SHA256=$DEBIAN_13_XORG_DSC_SHA256 X264=libx264-164 ;;
+        ubuntu-26.04) BASE=$UBUNTU_2604_BASE XORG_VERSION=$UBUNTU_2604_XORG_VERSION XORG_SOURCE_SHA256=$UBUNTU_2604_XORG_DSC_SHA256 X264=libx264-165 ;;
+        debian-13) BASE=$DEBIAN_13_BASE XORG_VERSION=$DEBIAN_13_XORG_VERSION XORG_SOURCE_SHA256=$DEBIAN_13_XORG_DSC_SHA256 X264=libx264-164 ;;
+        fedora-44)
+            FAMILY=fedora CONTAINERFILE=Containerfile.fedora
+            BASE=$FEDORA_44_BASE TREE=$FEDORA_44_TREE TREE_SHA256=$FEDORA_44_TREE_SHA256
+            XORG_VERSION=$FEDORA_44_XORG_VERSION XORG_SOURCE_SHA256=$FEDORA_44_XORG_SOURCE_SHA256 XORG_KEY=$FEDORA_44_KEY
+            XVFB_SHA256=$FEDORA_44_XVFB_SHA256 XVFB_COMMON_SHA256=$FEDORA_44_XVFB_COMMON_SHA256
+            local end=${XORG_KEY: -8}
+            # The signed packages are in a folder named after the end of the key's fingerprint.
+            XORG_URL=https://kojipkgs.fedoraproject.org/packages/xorg-x11-server/${XORG_VERSION%-*}/${XORG_VERSION##*-}/data/signed/${end,,}
+            X264=x264-libs X264_TREE=$FEDORA_44_X264_TREE X264_VERSION=$FEDORA_44_X264_VERSION X264_KEY=$FEDORA_44_X264_KEY
+            X264_SHA256=$FEDORA_44_X264_SHA256 X264_DEVEL_SHA256=$FEDORA_44_X264_DEVEL_SHA256 X264_SOURCE_SHA256=$FEDORA_44_X264_SOURCE_SHA256
+            ARGS=(BASE TREE TREE_SHA256 XORG_URL XORG_VERSION XORG_KEY XORG_SOURCE_SHA256 XVFB_SHA256 XVFB_COMMON_SHA256
+                X264_TREE X264_VERSION X264_KEY X264_SHA256 X264_DEVEL_SHA256 RUST_DATE RUST_VERSION RUSTC_SHA256 CARGO_SHA256 RUST_STD_SHA256)
+            ;;
         *) die "unknown distribution '$DISTRO' (known: ${DISTROS[*]})" ;;
     esac
 }

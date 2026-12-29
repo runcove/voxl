@@ -1,6 +1,6 @@
 # Ready-made viewer and screen server
 
-A release of this repository holds, for x86-64, Ubuntu 26.04 and Debian 13:
+A release of this repository holds, for x86-64, Ubuntu 26.04, Debian 13 and Fedora 44:
 
 | File                            | What it is                                                                            |
 | ------------------------------- | ------------------------------------------------------------------------------------- |
@@ -9,11 +9,12 @@ A release of this repository holds, for x86-64, Ubuntu 26.04 and Debian 13:
 | `*.manifest`                    | what each was built from; `source_version` is the exact X server source               |
 | `voxl-source.tar.gz`            | complete source of the viewer: crate, patches, every crate it needs, these scripts    |
 | `xvfb-<distro>-source.tar.gz`   | complete source of that Xvfb: the distribution's source package, patch, these scripts |
-| `x264-<distro>-source.tar.gz`   | source of the x264 encoder that the viewer links: the distribution's source package   |
+| `x264-<distro>-source.tar.gz`   | source of the x264 encoder that the viewer links: the source package it is built from |
 | `SHA256SUMS`, `*.sigstore.json` | checksums of all files, and their keyless signature (cosign)                          |
 
 Use an Xvfb only where the distribution's own `xvfb` package has the same source version.
-The viewer as built links x264, so it is distributed under the GPL, version 3.
+The viewer as built links x264, so it is distributed under the GPL, version 3. Fedora has no x264: there the viewer
+needs `x264-libs` of [RPM Fusion](https://rpmfusion.org) (free), and the source is that of RPM Fusion's package.
 
 ## Check a download
 

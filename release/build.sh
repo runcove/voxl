@@ -16,16 +16,17 @@ for d in "$2" "$3"; do
 done
 work="$(cd "$2" && pwd)" out="$(cd "$3" && pwd)"
 mkdir "$work/sources" "$work/build" "$work/context"
+cp "$here/get-rpm.sh" "$work/context/"
 # The compile's user is another than the one who runs this.
 chmod 0777 "$work/build"
 
 args=() net=()
 [[ -z "${NETWORK:-}" ]] || net=(--network "$NETWORK")
-for n in BASE ARCHIVE_DATE X264 XORG_VERSION RUST_DATE RUST_VERSION RUSTC_SHA256 CARGO_SHA256 RUST_STD_SHA256; do args+=(--build-arg "$n=${!n}"); done
+for n in "${ARGS[@]}"; do args+=(--build-arg "$n=${!n}"); done
 declare -A image
 for t in viewer test build; do
     echo "== container: $t"
-    podman build -q "${net[@]}" --format docker --iidfile "$work/$t.id" --target "$t" "${args[@]}" -f "$here/Containerfile" "$work/context" > "$work/$t.log" 2>&1 \
+    podman build -q "${net[@]}" --format docker --iidfile "$work/$t.id" --target "$t" "${args[@]}" -f "$here/$CONTAINERFILE" "$work/context" > "$work/$t.log" 2>&1 \
         || { tail -n 30 "$work/$t.log" >&2; die "the container $t cannot be built"; }
     image[$t]="$(cat "$work/$t.id")"
 done

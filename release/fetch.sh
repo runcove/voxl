@@ -32,13 +32,29 @@ else
     [[ ${#patches[@]} != 0 ]] || die "$VOXL_TAG should have patches, and has none"
 fi
 
+# Fedora: each source package is one file, with a signature of its own. That of the encoder must be the one that
+# the installed library was built from.
+if [[ "$FAMILY" == fedora ]]; then
+    echo "$XVFB_PATCH_SHA256  /release/patches/xorg-server-xtest-scroll.patch" | sha256sum -c -
+    mkdir xvfb x264
+    (cd xvfb && /release/get-rpm.sh "$XORG_KEY" "$XORG_SOURCE_SHA256" "$XORG_URL/src/xorg-x11-server-$XORG_VERSION.src.rpm")
+    x264=x264-$X264_VERSION.src.rpm
+    for p in x264-libs x264-devel; do
+        [[ "$(rpm -q --qf '%{SOURCERPM}' "$p")" == "$x264" ]] || die "$p is not built from $x264"
+    done
+    (cd x264 && /release/get-rpm.sh "$X264_KEY" "$X264_SOURCE_SHA256" "$X264_TREE/source/SRPMS/x/$x264")
+    echo "x264: $x264"
+    chmod -R go+rX,go-w /sources
+    exit 0
+fi
+
 # apt checks the archive's signature, this script the .dsc, dpkg-source every other file against the .dsc.
 echo "$XVFB_PATCH_SHA256  /release/patches/xorg-server-xtest-scroll.patch" | sha256sum -c -
 mkdir xvfb
 (cd xvfb && apt-get -q -o APT::Sandbox::User=root source --download-only "xorg-server=$XORG_VERSION" > /dev/null)
 dsc=(xvfb/xorg-server_*.dsc)
 [[ ${#dsc[@]} == 1 ]] || die "not exactly one xorg-server .dsc for $XORG_VERSION"
-echo "$XORG_DSC_SHA256  ${dsc[0]}" | sha256sum -c -
+echo "$XORG_SOURCE_SHA256  ${dsc[0]}" | sha256sum -c -
 # The encoder the viewer links: the source package that the installed library was built from.
 mkdir x264
 x264="$(dpkg-query -W -f='${source:Package}=${source:Version}' "$X264")"

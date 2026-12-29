@@ -10,7 +10,11 @@ tar -xzf "/out/voxl-$DISTRO-amd64.tar.gz" -C /tmp
 tar -xzf "/out/xvfb-$DISTRO-amd64.tar.gz" -C /tmp
 X=/tmp/xvfb-$DISTRO-amd64/Xvfb V=/tmp/voxl-$DISTRO-amd64/voxl
 
-have="$(dpkg-query -W -f='${source:Version}' xvfb)"
+if [[ "$FAMILY" == fedora ]]; then
+    have="$(rpm -q --qf '%{SOURCERPM}' xorg-x11-server-Xvfb)" have="${have#xorg-x11-server-}" have="${have%.src.rpm}"
+else
+    have="$(dpkg-query -W -f='${source:Version}' xvfb)"
+fi
 [[ "$have" == "$XORG_VERSION" ]] || die "the distribution's xvfb is built from xorg-server $have, the pin is $XORG_VERSION"
 if ldd "$X" | grep 'not found'; then die "Xvfb is missing a library"; fi
 

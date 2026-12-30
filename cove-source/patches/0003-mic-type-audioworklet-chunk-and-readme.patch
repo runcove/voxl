@@ -1,0 +1,78 @@
+feat(nix): add a flake that packages voxl and its patched Xvfb (#137)
+
+Upstream voxl commit e0be2ea95d4f86b018537c06e48462c5e8f3a619 (https://github.com/tembo/voxl).
+Restricted to the files the crate carries; the commit also changes files the crate does
+not contain (.github/workflows/ci.yml default.nix flake.lock flake.nix shell.nix xvfb.nix), which are left to the fork tag. Applied
+on the released crate so the viewer matches the state the authors carry it in.
+Author: Darren Baldwin
+Date:   Tue, 8 Dec 2026 11:31:18 +0100
+Licence: MIT (voxl; see source/LICENSE)
+
+diff --git a/README.md b/README.md
+index 17d9497..9a4c409 100644
+--- a/README.md
++++ b/README.md
+@@ -14,6 +14,9 @@ cargo install voxl-server   # needs x264, libyuv, Opus, PulseAudio and esbuild (
+ DISPLAY=:1 voxl             # streams display :1 and prints a link that signs you in
+ ```
+ 
++With Nix on x86_64 Linux, `DISPLAY=:1 nix run github:tembo/voxl` builds and runs it in
++one step (see [Usage](#usage)).
++
+ Open the link it prints. On a Mac or a Windows PC, `voxl` streams that machine's own
+ screen instead; see [macOS](#macos) and [Windows](#windows).
+ 
+@@ -110,6 +113,17 @@ libraries on your system (the crate is `voxl-server`, the binary is `voxl`):
+ cargo install voxl-server
+ ```
+ 
++Or with Nix (flakes, x86_64 Linux), which builds `default.nix`, patched x264 included:
++
++```sh
++nix run github:tembo/voxl -- --port=6901   # build and run
++nix profile install github:tembo/voxl      # or install it
++nix build github:tembo/voxl#xvfb           # the patched Xvfb (see below)
++```
++
++On NixOS, the flake's `overlays.default` adds `voxl` and `voxl-xvfb` to your nixpkgs, and
++`nix develop` in a checkout gives the same build shell as `nix-shell`, with Rust.
++
+ Run it against an X display, then open the link it prints (`?stats` adds an FPS
+ overlay):
+ 
+@@ -119,8 +133,8 @@ DISPLAY=:1 ./target/release/voxl --port=6901
+ ```
+ 
+ Start Xvfb with `-shmem` for zero-copy capture, and use the patched Xvfb
+-(`nix-build -E 'with import <nixpkgs> {}; callPackage ./xvfb.nix {}'`) for smooth
+-scrolling. voxl accepts selkies' command-line flags; other selkies flags are ignored.
++(`nix build .#xvfb`, or `nix-build -E 'with import <nixpkgs> {}; callPackage ./xvfb.nix {}'`)
++for smooth scrolling. voxl accepts selkies' command-line flags; other selkies flags are ignored.
+ `voxl --help` lists every flag with its default, and `voxl --version` prints the version.
+ 
+ | Flag                                                           | Default                            |                                                                                                                   |
+diff --git a/web/src/client/mic.ts b/web/src/client/mic.ts
+index 18bb6f9..34c21fe 100644
+--- a/web/src/client/mic.ts
++++ b/web/src/client/mic.ts
+@@ -60,7 +60,7 @@ export function createMic(app: App) {
+ 		return null;
+ 	}
+ 
+-	function onChunk(f: Float32Array) {
++	function onChunk(f: Float32Array<ArrayBuffer>) {
+ 		if (!on) return;
+ 		if (enc && enc.state === 'configured') {
+ 			const data = new AudioData({
+@@ -103,8 +103,9 @@ export function createMic(app: App) {
+ 				channelCount: 1,
+ 				channelCountMode: 'explicit',
+ 			});
+-			node.port.addEventListener('message', (e: MessageEvent<Float32Array>) =>
+-				onChunk(e.data)
++			node.port.addEventListener(
++				'message',
++				(e: MessageEvent<Float32Array<ArrayBuffer>>) => onChunk(e.data)
+ 			);
+ 			node.port.start();
+ 			ctx.createMediaStreamSource(stream).connect(node);

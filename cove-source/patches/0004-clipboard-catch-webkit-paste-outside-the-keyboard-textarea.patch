@@ -1,0 +1,33 @@
+fix(clipboard): catch paste events WebKit dispatches outside the keyboard textarea (#138)
+
+Upstream voxl commit 6cd6576227d6ade323deee049d213c5bb2e96304 (https://github.com/tembo/voxl).
+Applied on the released crate so the viewer matches the state the authors carry it in.
+Author: Andrei Iatsuk
+Date:   Wed, 9 Dec 2026 14:53:19 +0100
+Licence: MIT (voxl; see source/LICENSE)
+
+diff --git a/web/src/client/keyboard.ts b/web/src/client/keyboard.ts
+index 8d3a123..f8640ce 100644
+--- a/web/src/client/keyboard.ts
++++ b/web/src/client/keyboard.ts
+@@ -160,7 +160,19 @@ export function setupKeyboard(
+ 		target.addEventListener('keyup', onKeyUp);
+ 	}
+ 
+-	kbd.addEventListener('paste', (e) => {
++	// Listen on window, not kbd: WebKit dispatches paste to the node holding the DOM
++	// selection rather than the focused element, and after the window regains focus
++	// that can be the canvas while kbd has focus. A kbd-only listener then misses the
++	// paste and the shortcut pastes the stale remote clipboard.
++	window.addEventListener('paste', (e) => {
++		const t = e.target;
++		if (
++			t !== kbd &&
++			(t instanceof HTMLInputElement ||
++				t instanceof HTMLTextAreaElement ||
++				(t instanceof HTMLElement && t.isContentEditable))
++		)
++			return;
+ 		e.preventDefault();
+ 		const dt = e.clipboardData;
+ 		const text = dt?.getData('text/plain');

@@ -1,0 +1,80 @@
+A viewer that leaves lets go of the keys and buttons only if it pressed some.
+
+Keys and buttons are shared by everybody connected. Upstream lets go of all of them
+whenever any connection ends, so somebody who only watches interrupts the person who
+types or drags when they close the page.
+
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -273,9 +273,13 @@
+         })
+     };
+     let mut rtts: std::collections::VecDeque<u32> = Default::default();
++    let mut pressed = false;
+     while let Some(Ok(msg)) = stream.next().await {
+         match msg {
+-            Message::Text(t) => handle_text(&s, &client, t.as_str(), &mut rtts),
++            Message::Text(t) => {
++                pressed = has_pressed(pressed, t.as_str());
++                handle_text(&s, &client, t.as_str(), &mut rtts);
++            }
+             // Every binary message from a viewer acts on the desktop (clipboard images,
+             // microphone audio), so a read-only viewer's are all dropped.
+             Message::Binary(_) if s.read_only => {}
+@@ -304,7 +308,11 @@
+     }
+     pinger.abort();
+     writer.abort();
+-    send_input(&s.hub, &client, InputEvent::ReleaseAll);
++    // The keys and buttons are everybody's: a viewer that pressed none must not let go
++    // of what another one holds down.
++    if pressed {
++        send_input(&s.hub, &client, InputEvent::ReleaseAll);
++    }
+     if let Some(tx) = &s.mic {
+         let _ = tx.send(crate::mic::MicMsg::Stop(client.id));
+     }
+@@ -312,6 +320,20 @@
+     log::info!("client {} disconnected", client.id);
+ }
+ 
++/// Whether a connection has pressed a key or a button since it last let go of all of
++/// them ("r"), after the command `t`; `before` is the answer until then.
++fn has_pressed(before: bool, t: &str) -> bool {
++    let mut it = t.split(',');
++    match it.next() {
++        Some("r") => false,
++        Some("k" | "b") => {
++            it.next();
++            before || num::<u8>(&mut it) == Some(1)
++        }
++        _ => before,
++    }
++}
++
+ fn num<T: std::str::FromStr>(it: &mut std::str::Split<'_, char>) -> Option<T> {
+     it.next()?.trim().parse().ok()
+ }
+@@ -470,6 +492,22 @@
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn only_a_connection_that_pressed_something_lets_go() {
++        for (commands, want) in [
++            (&["a,1", "v,1", "m,10,20", "k,65,0", "b,1,0"][..], false),
++            (&["k,65,1"], true),
++            (&["b,1,1", "m,10,20"], true),
++            (&["k,65,1", "k,66,1", "k,65,0"], true),
++            (&["k,65,1", "r"], false),
++            (&["k,65,1", "r", "b,1,1"], true),
++            (&["k", "b,1", "k,1,x"], false),
++        ] {
++            let got = commands.iter().fold(false, |p, t| has_pressed(p, t));
++            assert_eq!(got, want, "{commands:?}");
++        }
++    }
++
+     /// Every command the web client sends (web/src/protocol.ts), with arguments.
+     const ALL: &[&str] = &[
+         "a,1",

@@ -1,0 +1,47 @@
+fix(mac): preserve SecondaryFn on horizontal arrow key events (#144)
+
+Upstream voxl commit eda12e130c1bee1027284961c11295dfb4d23343 (https://github.com/tembo/voxl).
+Applied on the released crate so the viewer matches the state the authors carry it in.
+Author: Gyuhwan Kim (Owen)
+Date:   Sat, 12 Dec 2026 07:22:52 +0900
+Licence: MIT (voxl; see source/LICENSE)
+
+diff --git a/src/mac/ffi.rs b/src/mac/ffi.rs
+index c63fc67..48f6b68 100644
+--- a/src/mac/ffi.rs
++++ b/src/mac/ffi.rs
+@@ -131,6 +131,7 @@ extern "C" {
+         wheel3: i32,
+     ) -> CGEventRef;
+     pub fn CGEventSetType(e: CGEventRef, ty: u32);
++    pub fn CGEventGetFlags(e: CGEventRef) -> u64;
+     pub fn CGEventSetFlags(e: CGEventRef, flags: u64);
+     pub fn CGEventSetIntegerValueField(e: CGEventRef, field: u32, value: i64);
+     pub fn CGEventKeyboardSetUnicodeString(e: CGEventRef, len: usize, s: *const u16);
+@@ -179,6 +180,7 @@ pub const kCGEventFlagMaskShift: u64 = 0x0002_0000;
+ pub const kCGEventFlagMaskControl: u64 = 0x0004_0000;
+ pub const kCGEventFlagMaskAlternate: u64 = 0x0008_0000;
+ pub const kCGEventFlagMaskCommand: u64 = 0x0010_0000;
++pub const kCGEventFlagMaskSecondaryFn: u64 = 0x0080_0000;
+ /// Device-dependent bits telling left and right modifiers apart (IOKit's NX_DEVICE*KEYMASK).
+ pub const NX_DEVICELCTLKEYMASK: u64 = 0x0001;
+ pub const NX_DEVICELSHIFTKEYMASK: u64 = 0x0002;
+diff --git a/src/mac/input.rs b/src/mac/input.rs
+index 5398e80..3f22021 100644
+--- a/src/mac/input.rs
++++ b/src/mac/input.rs
+@@ -233,7 +233,13 @@ impl Injector {
+             return;
+         }
+         unsafe {
+-            CGEventSetFlags(e, flags | NX_NONCOALSESCEDMASK);
++            // Spaces shortcuts use the SecondaryFn bit CoreGraphics sets on Left/Right.
++            // Other flags from the HID event source can reflect the host's held modifiers.
++            let arrow_flags = match kc {
++                123 | 124 => CGEventGetFlags(e) & kCGEventFlagMaskSecondaryFn,
++                _ => 0,
++            };
++            CGEventSetFlags(e, flags | arrow_flags | NX_NONCOALSESCEDMASK);
+             if repeat {
+                 CGEventSetIntegerValueField(e, kCGKeyboardEventAutorepeat, 1);
+             }

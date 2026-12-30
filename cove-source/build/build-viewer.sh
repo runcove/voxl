@@ -16,7 +16,7 @@
 #   vendor/                       every dependency the source's Cargo.lock names
 #
 # What must be installed (Linux; the packages bring the libraries the program links):
-#   Rust: cargo and rustc 1.86 or newer (the source's rust-version), from the stable channel of
+#   Rust: cargo and rustc 1.88 or newer (the patched source's rust-version), from the stable channel of
 #     rustup. Images that carry the program name the exact version it was compiled with in
 #     /usr/share/doc/cove-desktop/voxl-manifest.
 #   bash, git, tar, gzip, the GNU coreutils and findutils, and these packages:

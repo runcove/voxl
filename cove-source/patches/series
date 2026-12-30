@@ -7,3 +7,4 @@
 0007-keyboard-send-latin-shortcut-keys-from-non-latin-layouts.patch
 0008-keyboard-tap-keys-pressed-while-command-is-held-on-macos.patch
 0009-release-only-what-was-pressed.patch
+0010-raise-zip-serde-json-time-and-rustix.patch

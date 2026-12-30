@@ -1,4 +1,4 @@
-# Source of the desktop viewer in Cove's images, v0.4.1-cove.3
+# Source of the desktop viewer in Cove's images, v0.4.1-cove.4
 
 The complete corresponding source of the voxl desktop viewer 0.4.1 as built into Cove's images
 (GPL-3.0 section 6(d): published at the network place the images' SOURCES notice names).
@@ -6,8 +6,8 @@ The complete corresponding source of the voxl desktop viewer 0.4.1 as built into
 - voxl-server-0.4.1.crate: the source tarball as its authors published it (sha256 61d637f1b40dd4b6e14ec10f3d4e4f0c820cb49a3c7d9d0fcc38d1a0f3e70099,
   commit cafffbd912ccafda7e30ec36219761ce741b4c69 of https://github.com/tembo/voxl).
 - source/: that tarball unpacked, to read; without the patches. The build unpacks its own copy.
-- patches/: Cove's patches to it (9), and series, which names them in the order they are applied.
-- vendor/: every locked dependency, each under its own licence (sha256 of the tree 8ec2cef967659e9eaab3a3e21e9d223738233b30b1c7f93ec23461a002a9f5e9,
+- patches/: Cove's patches to it (10), and series, which names them in the order they are applied.
+- vendor/: every dependency the patched Cargo.lock names, each under its own licence (sha256 of the tree e0dc3897245d40c0504736dbde42533025ddba8d56075edd4c72dfbe8da7309b,
   without each crate's .cargo-checksum.json, which cargo compares with Cargo.lock and with the crate's files).
 - build/build-viewer.sh: the script that builds the program. Its head says what must be installed,
   what it checks and how it compiles. Cove's images are built with the same script.

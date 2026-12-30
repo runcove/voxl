@@ -5,7 +5,7 @@ export LC_ALL=C
 trap 'echo "${0##*/}: a command failed at line $LINENO (exit $?)" >&2' ERR
 die() { echo "${0##*/}: $*" >&2; exit 1; }
 
-DISTROS=(ubuntu-26.04 debian-13 fedora-44)
+DISTROS=(ubuntu-26.04 ubuntu-24.04 debian-13 debian-12 fedora-44)
 # The viewer's source is the same for every distribution; the build of this one packs it.
 # shellcheck disable=SC2034 # read by pack.sh
 SOURCE_DISTRO=ubuntu-26.04
@@ -25,7 +25,7 @@ read_pins() { # <file>
     for n in FEDORA_44_KEY FEDORA_44_X264_KEY; do
         [[ "${!n}" =~ ^[0-9A-F]{40}$ ]] || die "$n is not a full fingerprint"
     done
-    for n in UBUNTU_2604_BASE DEBIAN_13_BASE FEDORA_44_BASE; do
+    for n in UBUNTU_2604_BASE UBUNTU_2404_BASE DEBIAN_13_BASE DEBIAN_12_BASE FEDORA_44_BASE; do
         [[ "${!n}" =~ @sha256:[0-9a-f]{64}$ ]] || die "$n does not name its container by digest"
     done
     v="${VOXL_VERSION//./\\.}"
@@ -42,7 +42,9 @@ pick_distro() { # <distro>: sets DISTRO, FAMILY, BASE, XORG_VERSION, XORG_SOURCE
     # shellcheck disable=SC2034 # read by the scripts that source this
     case $DISTRO in
         ubuntu-26.04) BASE=$UBUNTU_2604_BASE XORG_VERSION=$UBUNTU_2604_XORG_VERSION XORG_SOURCE_SHA256=$UBUNTU_2604_XORG_DSC_SHA256 X264=libx264-165 ;;
+        ubuntu-24.04) BASE=$UBUNTU_2404_BASE XORG_VERSION=$UBUNTU_2404_XORG_VERSION XORG_SOURCE_SHA256=$UBUNTU_2404_XORG_DSC_SHA256 X264=libx264-164 ;;
         debian-13) BASE=$DEBIAN_13_BASE XORG_VERSION=$DEBIAN_13_XORG_VERSION XORG_SOURCE_SHA256=$DEBIAN_13_XORG_DSC_SHA256 X264=libx264-164 ;;
+        debian-12) BASE=$DEBIAN_12_BASE XORG_VERSION=$DEBIAN_12_XORG_VERSION XORG_SOURCE_SHA256=$DEBIAN_12_XORG_DSC_SHA256 X264=libx264-164 ;;
         fedora-44)
             FAMILY=fedora CONTAINERFILE=Containerfile.fedora
             BASE=$FEDORA_44_BASE TREE=$FEDORA_44_TREE TREE_SHA256=$FEDORA_44_TREE_SHA256

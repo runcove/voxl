@@ -1,6 +1,6 @@
 # Ready-made viewer and screen server
 
-A release of this repository holds, for x86-64, Ubuntu 26.04, Debian 13 and Fedora 44:
+A release of this repository holds, for x86-64, Ubuntu 26.04 and 24.04, Debian 13 and 12, and Fedora 44:
 
 | File                            | What it is                                                                            |
 | ------------------------------- | ------------------------------------------------------------------------------------- |

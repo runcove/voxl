@@ -6,7 +6,7 @@ set -euo pipefail
 export LC_ALL=C
 fingerprint=${1,,} sha256=$2 url=$3
 file=${url##*/}
-curl -fsSL --retry 5 --proto =https --proto-redir =https -o "$file" "$url"
+curl -fsSL --retry 8 --proto =https --proto-redir =https -o "$file" "$url"
 echo "$sha256  $file" | sha256sum -c -
 keys="$(mktemp -d)"
 rpmkeys --dbpath "$keys" --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-x86_64 /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-44

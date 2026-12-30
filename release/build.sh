@@ -16,7 +16,7 @@ for d in "$2" "$3"; do
 done
 work="$(cd "$2" && pwd)" out="$(cd "$3" && pwd)"
 mkdir "$work/sources" "$work/build" "$work/context"
-cp "$here/get-rpm.sh" "$work/context/"
+cp "$here/get-rpm.sh" "$here/again.sh" "$work/context/"
 # The compile's user is another than the one who runs this.
 chmod 0777 "$work/build"
 

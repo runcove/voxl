@@ -4,10 +4,11 @@
 ARG BASE
 FROM ${BASE} AS archive
 ARG ARCHIVE_DATE
+COPY again.sh /usr/local/bin/again
 # Every package comes from the archives as they were at that moment, over https. The base has no certificate
 # authorities, so for that one package Debian's archive is asked over http, and Ubuntu's, which has https
 # only, without a check of the server's certificate. apt checks the archive's signature every time, with
-# the keys in the base.
+# the keys in the base. "again" repeats a download that failed.
 RUN set -eu; . /etc/os-release; rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
     entry() { printf 'Types: deb deb-src\nURIs: %s\nSuites: %s\nComponents: %s\nSigned-By: %s\nCheck-Valid-Until: no\n\n' "$@"; }; \
     case $ID in \
@@ -16,19 +17,19 @@ RUN set -eu; . /etc/os-release; rm -f /etc/apt/sources.list /etc/apt/sources.lis
               entry "http://snapshot.debian.org/archive/debian-security/$ARCHIVE_DATE" "$VERSION_CODENAME-security" main /usr/share/keyrings/debian-archive-keyring.gpg ;; \
       *) exit 1 ;; \
     esac > /etc/apt/sources.list.d/archive.sources; \
-    printf 'APT::Install-Recommends "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/90release; \
-    apt-get -q -o Acquire::https::Verify-Peer=false update; \
-    apt-get -q -y -o Acquire::https::Verify-Peer=false install ca-certificates; \
+    printf 'APT::Install-Recommends "false";\nAcquire::Retries "5";\nAPT::Update::Error-Mode "any";\n' > /etc/apt/apt.conf.d/90release; \
+    again apt-get -q -o Acquire::https::Verify-Peer=false update; \
+    again apt-get -q -y -o Acquire::https::Verify-Peer=false install ca-certificates; \
     sed -i 's|^URIs: http://|URIs: https://|' /etc/apt/sources.list.d/archive.sources; \
     if grep '^URIs: http://' /etc/apt/sources.list.d/archive.sources; then exit 1; fi; \
-    rm -rf /var/lib/apt/lists/*; apt-get -q update
+    rm -rf /var/lib/apt/lists/*; again apt-get -q update
 
 FROM archive AS viewer
 ARG X264
-RUN apt-get -q -y install ${X264} libopus0 libyuv0 libpulse0 libxcb1
+RUN again apt-get -q -y install ${X264} libopus0 libyuv0 libpulse0 libxcb1
 
 FROM viewer AS test
-RUN apt-get -q -y install xvfb xauth xinput x11-utils curl python3 iproute2 util-linux
+RUN again apt-get -q -y install xvfb xauth xinput x11-utils curl python3 iproute2 util-linux
 
 FROM archive AS build
 ARG X264
@@ -38,13 +39,13 @@ ARG RUST_VERSION
 ARG RUSTC_SHA256
 ARG CARGO_SHA256
 ARG RUST_STD_SHA256
-RUN apt-get -q -y install build-essential pkg-config libclang-dev esbuild libx264-dev libyuv-dev libopus-dev libpulse-dev libxcb1-dev \
+RUN again apt-get -q -y install build-essential pkg-config libclang-dev esbuild libx264-dev libyuv-dev libopus-dev libpulse-dev libxcb1-dev \
       ${X264} dpkg-dev fakeroot patch git curl python3 xz-utils \
-    && apt-get -q -y build-dep "xorg-server=${XORG_VERSION}"
+    && again apt-get -q -y build-dep "xorg-server=${XORG_VERSION}"
 RUN set -eu; mkdir /tmp/rust; cd /tmp/rust; \
     for c in "rustc $RUSTC_SHA256" "cargo $CARGO_SHA256" "rust-std $RUST_STD_SHA256"; do \
       f="${c% *}-$RUST_VERSION-x86_64-unknown-linux-gnu"; \
-      curl -fsSL --retry 5 --proto =https --proto-redir =https -o "$f.tar.xz" "https://static.rust-lang.org/dist/$RUST_DATE/$f.tar.xz"; \
+      curl -fsSL --retry 8 --proto =https --proto-redir =https -o "$f.tar.xz" "https://static.rust-lang.org/dist/$RUST_DATE/$f.tar.xz"; \
       echo "${c#* }  $f.tar.xz" | sha256sum -c -; \
       tar -xf "$f.tar.xz" --no-same-owner; "./$f/install.sh" --prefix=/usr/local --disable-ldconfig > /dev/null; \
     done; cd /; rm -r /tmp/rust; cargo -V; rustc -V

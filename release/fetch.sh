@@ -8,9 +8,9 @@ cd /sources
 
 # The tag's commit: git checks what it receives against the commit's id.
 git init -q /tmp/voxl
-git -C /tmp/voxl fetch -q --depth 1 "$VOXL_REPO" "$VOXL_TAG_COMMIT"
+/release/again.sh git -C /tmp/voxl fetch -q --depth 1 "$VOXL_REPO" "$VOXL_TAG_COMMIT"
 [[ "$(git -C /tmp/voxl rev-parse FETCH_HEAD)" == "$VOXL_TAG_COMMIT" ]] || die "the server sent another commit"
-[[ "$(git ls-remote "$VOXL_REPO" "refs/tags/$VOXL_TAG" "refs/tags/$VOXL_TAG^{}" | tail -n 1 | cut -f1)" == "$VOXL_TAG_COMMIT" ]] \
+[[ "$(/release/again.sh git ls-remote "$VOXL_REPO" "refs/tags/$VOXL_TAG" "refs/tags/$VOXL_TAG^{}" | tail -n 1 | cut -f1)" == "$VOXL_TAG_COMMIT" ]] \
     || die "the tag $VOXL_TAG does not point at $VOXL_TAG_COMMIT"
 mkdir viewer
 git -C /tmp/voxl archive FETCH_HEAD:cove-source | tar -x --no-same-owner -C viewer
@@ -51,14 +51,14 @@ fi
 # apt checks the archive's signature, this script the .dsc, dpkg-source every other file against the .dsc.
 echo "$XVFB_PATCH_SHA256  /release/patches/xorg-server-xtest-scroll.patch" | sha256sum -c -
 mkdir xvfb
-(cd xvfb && apt-get -q -o APT::Sandbox::User=root source --download-only "xorg-server=$XORG_VERSION" > /dev/null)
+(cd xvfb && /release/again.sh apt-get -q -o APT::Sandbox::User=root source --download-only "xorg-server=$XORG_VERSION" > /dev/null)
 dsc=(xvfb/xorg-server_*.dsc)
 [[ ${#dsc[@]} == 1 ]] || die "not exactly one xorg-server .dsc for $XORG_VERSION"
 echo "$XORG_SOURCE_SHA256  ${dsc[0]}" | sha256sum -c -
 # The encoder the viewer links: the source package that the installed library was built from.
 mkdir x264
 x264="$(dpkg-query -W -f='${source:Package}=${source:Version}' "$X264")"
-(cd x264 && apt-get -q -o APT::Sandbox::User=root source --download-only "$x264" > /dev/null)
+(cd x264 && /release/again.sh apt-get -q -o APT::Sandbox::User=root source --download-only "$x264" > /dev/null)
 dsc=(x264/x264_*.dsc)
 [[ ${#dsc[@]} == 1 ]] || die "not exactly one x264 .dsc for $x264"
 grep -qxF "Version: ${x264#*=}" "${dsc[0]}" || die "${dsc[0]} is not of version ${x264#*=}"

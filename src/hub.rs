@@ -254,6 +254,7 @@ pub struct Hub {
     /// Wakes the capture thread (acks, joins, keyframe requests).
     pub waker: Wake,
     pub input: Mutex<Option<std::sync::mpsc::Sender<crate::input::InputEvent>>>,
+    pub held: Mutex<crate::server::Held>,
     pub last_clipboard: Mutex<Option<String>>,
     /// Desktop size a client asked for (dynamic resolution), applied by the video thread.
     pub resize_req: Mutex<Option<(u32, u32)>>,
@@ -284,6 +285,7 @@ impl Hub {
             cursor: Mutex::new(None),
             waker: Wake::new().expect("wake"),
             input: Mutex::new(None),
+            held: Default::default(),
             last_clipboard: Mutex::new(None),
             resize_req: Mutex::new(None),
             resize_max: Mutex::new(None),
@@ -371,6 +373,7 @@ impl Hub {
     /// Share the admission lock with input senders, so the barrier cannot overtake input.
     #[cfg(target_os = "macos")]
     pub fn pause_display_input(&self, id: u32, client: u64) -> Option<crate::mac::DisplayRequest> {
+        let mut held = self.held.lock();
         let mut input = self.input.lock();
         if client < self.input_floor.load(Ordering::Relaxed) {
             return None;
@@ -386,6 +389,7 @@ impl Hub {
         }
         self.input_floor
             .store(self.next_id.load(Ordering::Relaxed), Ordering::Relaxed);
+        held.clear();
         // Retire their subscriptions too: an old client ignoring close must not
         // stall flow control for the replacement connections.
         for client in self.clients.lock().drain(..) {

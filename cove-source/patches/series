@@ -1,0 +1,9 @@
+0001-input-ignore-unhandled-non-printable-keysyms-on-macos-and-windows.patch
+0002-touch-keep-taps-from-raising-the-on-screen-keyboard.patch
+0003-mic-type-audioworklet-chunk-and-readme.patch
+0004-clipboard-catch-webkit-paste-outside-the-keyboard-textarea.patch
+0005-readme-add-star-history-trending-badge.patch
+0006-mac-preserve-secondaryfn-on-horizontal-arrow-keys.patch
+0007-keyboard-send-latin-shortcut-keys-from-non-latin-layouts.patch
+0008-keyboard-tap-keys-pressed-while-command-is-held-on-macos.patch
+0009-release-only-what-was-pressed.patch

@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use bytes::Bytes;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -273,7 +274,17 @@ async fn handle_socket(socket: WebSocket, s: AppState) {
         })
     };
     let mut rtts: std::collections::VecDeque<u32> = Default::default();
-    while let Some(Ok(msg)) = stream.next().await {
+    loop {
+        // The page answers every ping. A connection that says nothing for this long is
+        // gone, and must not keep a key down that nobody else can let go of.
+        let msg = match tokio::time::timeout(Duration::from_secs(10), stream.next()).await {
+            Err(_) => {
+                release_held(&s.hub, &client);
+                continue;
+            }
+            Ok(Some(Ok(msg))) => msg,
+            Ok(_) => break,
+        };
         match msg {
             Message::Text(t) => handle_text(&s, &client, t.as_str(), &mut rtts),
             // Every binary message from a viewer acts on the desktop (clipboard images,
@@ -304,12 +315,49 @@ async fn handle_socket(socket: WebSocket, s: AppState) {
     }
     pinger.abort();
     writer.abort();
-    send_input(&s.hub, &client, InputEvent::ReleaseAll);
+    release_held(&s.hub, &client);
     if let Some(tx) = &s.mic {
         let _ = tx.send(crate::mic::MicMsg::Stop(client.id));
     }
     s.hub.remove_client(client.id);
     log::info!("client {} disconnected", client.id);
+}
+
+/// Which connection holds which key ('k' and its keysym) or mouse button ('b') down. They
+/// are everybody's: one goes up only when nobody holds it any more.
+pub type Held = BTreeSet<(char, u32, u64)>;
+
+fn press(hub: &Hub, client: &Client, kind: char, n: u32, down: bool) {
+    // Locked until the event is sent, so that the desktop gets the events in this order.
+    let mut held = hub.held.lock();
+    if down {
+        // Nobody holds this many: one connection must not fill the list.
+        if held.iter().filter(|h| h.2 == client.id).count() == 256 {
+            return;
+        }
+        held.insert((kind, n, client.id));
+    } else {
+        held.remove(&(kind, n, client.id));
+        if held.iter().any(|h| (h.0, h.1) == (kind, n)) {
+            return;
+        }
+    }
+    let event = match kind {
+        'k' => InputEvent::Key { keysym: n, down },
+        _ => InputEvent::Button {
+            button: n as u8,
+            down,
+        },
+    };
+    send_input(hub, client, event);
+}
+
+/// Lets go of everything this connection holds.
+fn release_held(hub: &Hub, client: &Client) {
+    let held = hub.held.lock().clone();
+    for (kind, n, _) in held.into_iter().filter(|h| h.2 == client.id) {
+        press(hub, client, kind, n, false);
+    }
 }
 
 fn num<T: std::str::FromStr>(it: &mut std::str::Split<'_, char>) -> Option<T> {
@@ -374,10 +422,7 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         }
         "b" => {
             if let (Some(button), Some(d)) = (num::<u8>(&mut it), num::<u8>(&mut it)) {
-                input(InputEvent::Button {
-                    button,
-                    down: d == 1,
-                });
+                press(&s.hub, c, 'b', button.into(), d == 1);
             }
         }
         "s" => {
@@ -392,13 +437,10 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
         }
         "k" => {
             if let (Some(keysym), Some(d)) = (num::<u32>(&mut it), num::<u8>(&mut it)) {
-                input(InputEvent::Key {
-                    keysym,
-                    down: d == 1,
-                });
+                press(&s.hub, c, 'k', keysym, d == 1);
             }
         }
-        "r" => input(InputEvent::ReleaseAll),
+        "r" => release_held(&s.hub, c),
         "c" => input(InputEvent::Clipboard(crate::desktop::ClipContent::Text(
             rest.to_string(),
         ))),
@@ -470,6 +512,59 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_connection_lets_go_of_only_what_nobody_else_holds() {
+        let hub = Hub::new();
+        let (tx, events) = std::sync::mpsc::channel();
+        *hub.input.lock() = Some(tx);
+        let [a, b] = [(); 2].map(|_| hub.add_client(mpsc::unbounded_channel().0));
+        let got = || -> Vec<(u32, bool)> {
+            let number = |e| match e {
+                InputEvent::Key { keysym, down } => (keysym, down),
+                InputEvent::Button { button, down } => (button.into(), down),
+                _ => panic!("neither a key nor a button"),
+            };
+            events.try_iter().map(number).collect()
+        };
+        press(&hub, &a, 'k', 65, true);
+        press(&hub, &a, 'b', 1, true);
+        assert_eq!(got(), [(65, true), (1, true)]);
+
+        release_held(&hub, &b);
+        assert_eq!(got(), [], "one that only watched");
+
+        press(&hub, &b, 'k', 66, true);
+        press(&hub, &b, 'k', 66, false);
+        assert_eq!(got(), [(66, true), (66, false)]);
+        release_held(&hub, &b);
+        assert_eq!(got(), [], "one that let go of what it pressed");
+
+        press(&hub, &b, 'k', 65, true);
+        press(&hub, &b, 'k', 65, false);
+        press(&hub, &b, 'k', 65, true);
+        press(&hub, &b, 'k', 66, true);
+        got();
+        release_held(&hub, &b);
+        assert_eq!(
+            got(),
+            [(66, false)],
+            "one that held a key of its own, and one of both"
+        );
+
+        press(&hub, &b, 'k', 65, true);
+        press(&hub, &b, 'k', 65, false);
+        assert_eq!(got(), [(65, true)], "a key that the other one still holds");
+
+        (100..400).for_each(|n| press(&hub, &b, 'k', n, true));
+        assert_eq!(got().len(), 256, "one that presses everything there is");
+        release_held(&hub, &b);
+        assert_eq!(got().len(), 256);
+
+        release_held(&hub, &a);
+        assert_eq!(got(), [(1, false), (65, false)]);
+        assert!(hub.held.lock().is_empty());
+    }
+
     /// Every command the web client sends (web/src/protocol.ts), with arguments.
     const ALL: &[&str] = &[
         "a,1",
@@ -479,8 +574,8 @@ mod tests {
         "s,0,1",
         "sp,0.0,12.0",
         "k,65,1",
-        "k,65,0",
         "r",
+        "k,65,0",
         "c,text",
         "v,1",
         "au,1",

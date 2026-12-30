@@ -457,7 +457,10 @@ impl Injector {
                     if keysym == SHIFT_L || keysym == SHIFT_R {
                         self.shift_down = self.shift_down.saturating_sub(1);
                     }
-                    self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+                    // Two keysyms can be on one key, each held by another connection.
+                    if !self.pressed.values().any(|&k| k == kc) {
+                        self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+                    }
                 }
             }
             InputEvent::Clipboard(text) => {

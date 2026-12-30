@@ -132,6 +132,7 @@ export function setupKeyboard(
 		timer: ReturnType<typeof setTimeout>;
 	} | null = null;
 	const press = (code: string, ks: number) => {
+		release(code); // if its keyup never came
 		down.set(code, ks);
 		send(cmd.key(ks, true));
 	};
@@ -154,6 +155,9 @@ export function setupKeyboard(
 		const p = pendingPaste;
 		pendingPaste = null;
 		clearTimeout(p.timer);
+		// The server let go of these if sending what is pasted took long.
+		for (const [code, ks] of down)
+			if (/^(Shift|Control|Alt|Meta|OS)/.test(code)) send(cmd.key(ks, true));
 		if (p.tap) tap(p.ks);
 		else press(p.code, p.ks);
 	}
@@ -210,6 +214,8 @@ export function setupKeyboard(
 		target.addEventListener('keydown', onKeyDown);
 		target.addEventListener('keyup', onKeyUp);
 	}
+	// A key can go up over the toolbar, which has the focus after a click there.
+	window.addEventListener('keyup', (e) => release(e.code));
 
 	// Listen on window, not kbd: WebKit dispatches paste to the node holding the DOM
 	// selection rather than the focused element, and after the window regains focus

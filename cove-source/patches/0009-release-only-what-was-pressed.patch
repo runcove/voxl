@@ -1,0 +1,269 @@
+A viewer lets go only of the keys and buttons it holds itself, and that nobody else holds.
+
+Keys and buttons are shared by everybody connected. Upstream lets go of all of them
+whenever any connection ends or any page loses the focus, so somebody who only watches
+interrupts the person who types or drags by turning to another window. The server now
+remembers which connection holds what. A connection that says nothing for 10 seconds,
+though the page answers a ping every half second, lets go too: nobody else could do it.
+Sending a large picture can take that long, so the page presses Shift, Control, Alt and
+Command again before a paste. It also notices when a key goes up over the toolbar, and
+lets go of a key's old symbol before it sends a new one, because others no longer let go
+of what a page forgot.
+
+--- a/src/hub.rs
++++ b/src/hub.rs
+@@ -254,6 +254,7 @@
+     /// Wakes the capture thread (acks, joins, keyframe requests).
+     pub waker: Wake,
+     pub input: Mutex<Option<std::sync::mpsc::Sender<crate::input::InputEvent>>>,
++    pub held: Mutex<crate::server::Held>,
+     pub last_clipboard: Mutex<Option<String>>,
+     /// Desktop size a client asked for (dynamic resolution), applied by the video thread.
+     pub resize_req: Mutex<Option<(u32, u32)>>,
+@@ -284,6 +285,7 @@
+             cursor: Mutex::new(None),
+             waker: Wake::new().expect("wake"),
+             input: Mutex::new(None),
++            held: Default::default(),
+             last_clipboard: Mutex::new(None),
+             resize_req: Mutex::new(None),
+             resize_max: Mutex::new(None),
+@@ -371,6 +373,7 @@
+     /// Share the admission lock with input senders, so the barrier cannot overtake input.
+     #[cfg(target_os = "macos")]
+     pub fn pause_display_input(&self, id: u32, client: u64) -> Option<crate::mac::DisplayRequest> {
++        let mut held = self.held.lock();
+         let mut input = self.input.lock();
+         if client < self.input_floor.load(Ordering::Relaxed) {
+             return None;
+@@ -386,6 +389,7 @@
+         }
+         self.input_floor
+             .store(self.next_id.load(Ordering::Relaxed), Ordering::Relaxed);
++        held.clear();
+         // Retire their subscriptions too: an old client ignoring close must not
+         // stall flow control for the replacement connections.
+         for client in self.clients.lock().drain(..) {
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -457,7 +457,10 @@
+                     if keysym == SHIFT_L || keysym == SHIFT_R {
+                         self.shift_down = self.shift_down.saturating_sub(1);
+                     }
+-                    self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
++                    // Two keysyms can be on one key, each held by another connection.
++                    if !self.pressed.values().any(|&k| k == kc) {
++                        self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
++                    }
+                 }
+             }
+             InputEvent::Clipboard(text) => {
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -9,6 +9,7 @@
+ use axum::routing::get;
+ use axum::Router;
+ use bytes::Bytes;
++use std::collections::BTreeSet;
+ use std::path::Path;
+ use std::sync::atomic::Ordering;
+ use std::sync::Arc;
+@@ -273,7 +274,17 @@
+         })
+     };
+     let mut rtts: std::collections::VecDeque<u32> = Default::default();
+-    while let Some(Ok(msg)) = stream.next().await {
++    loop {
++        // The page answers every ping. A connection that says nothing for this long is
++        // gone, and must not keep a key down that nobody else can let go of.
++        let msg = match tokio::time::timeout(Duration::from_secs(10), stream.next()).await {
++            Err(_) => {
++                release_held(&s.hub, &client);
++                continue;
++            }
++            Ok(Some(Ok(msg))) => msg,
++            Ok(_) => break,
++        };
+         match msg {
+             Message::Text(t) => handle_text(&s, &client, t.as_str(), &mut rtts),
+             // Every binary message from a viewer acts on the desktop (clipboard images,
+@@ -304,7 +315,7 @@
+     }
+     pinger.abort();
+     writer.abort();
+-    send_input(&s.hub, &client, InputEvent::ReleaseAll);
++    release_held(&s.hub, &client);
+     if let Some(tx) = &s.mic {
+         let _ = tx.send(crate::mic::MicMsg::Stop(client.id));
+     }
+@@ -312,6 +323,43 @@
+     log::info!("client {} disconnected", client.id);
+ }
+ 
++/// Which connection holds which key ('k' and its keysym) or mouse button ('b') down. They
++/// are everybody's: one goes up only when nobody holds it any more.
++pub type Held = BTreeSet<(char, u32, u64)>;
++
++fn press(hub: &Hub, client: &Client, kind: char, n: u32, down: bool) {
++    // Locked until the event is sent, so that the desktop gets the events in this order.
++    let mut held = hub.held.lock();
++    if down {
++        // Nobody holds this many: one connection must not fill the list.
++        if held.iter().filter(|h| h.2 == client.id).count() == 256 {
++            return;
++        }
++        held.insert((kind, n, client.id));
++    } else {
++        held.remove(&(kind, n, client.id));
++        if held.iter().any(|h| (h.0, h.1) == (kind, n)) {
++            return;
++        }
++    }
++    let event = match kind {
++        'k' => InputEvent::Key { keysym: n, down },
++        _ => InputEvent::Button {
++            button: n as u8,
++            down,
++        },
++    };
++    send_input(hub, client, event);
++}
++
++/// Lets go of everything this connection holds.
++fn release_held(hub: &Hub, client: &Client) {
++    let held = hub.held.lock().clone();
++    for (kind, n, _) in held.into_iter().filter(|h| h.2 == client.id) {
++        press(hub, client, kind, n, false);
++    }
++}
++
+ fn num<T: std::str::FromStr>(it: &mut std::str::Split<'_, char>) -> Option<T> {
+     it.next()?.trim().parse().ok()
+ }
+@@ -374,10 +422,7 @@
+         }
+         "b" => {
+             if let (Some(button), Some(d)) = (num::<u8>(&mut it), num::<u8>(&mut it)) {
+-                input(InputEvent::Button {
+-                    button,
+-                    down: d == 1,
+-                });
++                press(&s.hub, c, 'b', button.into(), d == 1);
+             }
+         }
+         "s" => {
+@@ -392,13 +437,10 @@
+         }
+         "k" => {
+             if let (Some(keysym), Some(d)) = (num::<u32>(&mut it), num::<u8>(&mut it)) {
+-                input(InputEvent::Key {
+-                    keysym,
+-                    down: d == 1,
+-                });
++                press(&s.hub, c, 'k', keysym, d == 1);
+             }
+         }
+-        "r" => input(InputEvent::ReleaseAll),
++        "r" => release_held(&s.hub, c),
+         "c" => input(InputEvent::Clipboard(crate::desktop::ClipContent::Text(
+             rest.to_string(),
+         ))),
+@@ -470,6 +512,59 @@
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_connection_lets_go_of_only_what_nobody_else_holds() {
++        let hub = Hub::new();
++        let (tx, events) = std::sync::mpsc::channel();
++        *hub.input.lock() = Some(tx);
++        let [a, b] = [(); 2].map(|_| hub.add_client(mpsc::unbounded_channel().0));
++        let got = || -> Vec<(u32, bool)> {
++            let number = |e| match e {
++                InputEvent::Key { keysym, down } => (keysym, down),
++                InputEvent::Button { button, down } => (button.into(), down),
++                _ => panic!("neither a key nor a button"),
++            };
++            events.try_iter().map(number).collect()
++        };
++        press(&hub, &a, 'k', 65, true);
++        press(&hub, &a, 'b', 1, true);
++        assert_eq!(got(), [(65, true), (1, true)]);
++
++        release_held(&hub, &b);
++        assert_eq!(got(), [], "one that only watched");
++
++        press(&hub, &b, 'k', 66, true);
++        press(&hub, &b, 'k', 66, false);
++        assert_eq!(got(), [(66, true), (66, false)]);
++        release_held(&hub, &b);
++        assert_eq!(got(), [], "one that let go of what it pressed");
++
++        press(&hub, &b, 'k', 65, true);
++        press(&hub, &b, 'k', 65, false);
++        press(&hub, &b, 'k', 65, true);
++        press(&hub, &b, 'k', 66, true);
++        got();
++        release_held(&hub, &b);
++        assert_eq!(
++            got(),
++            [(66, false)],
++            "one that held a key of its own, and one of both"
++        );
++
++        press(&hub, &b, 'k', 65, true);
++        press(&hub, &b, 'k', 65, false);
++        assert_eq!(got(), [(65, true)], "a key that the other one still holds");
++
++        (100..400).for_each(|n| press(&hub, &b, 'k', n, true));
++        assert_eq!(got().len(), 256, "one that presses everything there is");
++        release_held(&hub, &b);
++        assert_eq!(got().len(), 256);
++
++        release_held(&hub, &a);
++        assert_eq!(got(), [(1, false), (65, false)]);
++        assert!(hub.held.lock().is_empty());
++    }
++
+     /// Every command the web client sends (web/src/protocol.ts), with arguments.
+     const ALL: &[&str] = &[
+         "a,1",
+@@ -479,8 +574,8 @@
+         "s,0,1",
+         "sp,0.0,12.0",
+         "k,65,1",
+-        "k,65,0",
+         "r",
++        "k,65,0",
+         "c,text",
+         "v,1",
+         "au,1",
+--- a/web/src/client/keyboard.ts
++++ b/web/src/client/keyboard.ts
+@@ -132,6 +132,7 @@
+ 		timer: ReturnType<typeof setTimeout>;
+ 	} | null = null;
+ 	const press = (code: string, ks: number) => {
++		release(code); // if its keyup never came
+ 		down.set(code, ks);
+ 		send(cmd.key(ks, true));
+ 	};
+@@ -154,6 +155,9 @@
+ 		const p = pendingPaste;
+ 		pendingPaste = null;
+ 		clearTimeout(p.timer);
++		// The server let go of these if sending what is pasted took long.
++		for (const [code, ks] of down)
++			if (/^(Shift|Control|Alt|Meta|OS)/.test(code)) send(cmd.key(ks, true));
+ 		if (p.tap) tap(p.ks);
+ 		else press(p.code, p.ks);
+ 	}
+@@ -210,6 +214,8 @@
+ 		target.addEventListener('keydown', onKeyDown);
+ 		target.addEventListener('keyup', onKeyUp);
+ 	}
++	// A key can go up over the toolbar, which has the focus after a click there.
++	window.addEventListener('keyup', (e) => release(e.code));
+ 
+ 	// Listen on window, not kbd: WebKit dispatches paste to the node holding the DOM
+ 	// selection rather than the focused element, and after the window regains focus

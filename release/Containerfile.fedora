@@ -9,7 +9,7 @@ ARG TREE_SHA256
 # too, with the keys in the base. The base's ca-certificates stays: an older one cannot replace it.
 RUN set -eu; mkdir /etc/tree.repos.d; \
     printf '[main]\nreposdir=/etc/tree.repos.d\ninstall_weak_deps=False\nbest=True\nskip_if_unavailable=False\nretries=20\n' > /etc/dnf/dnf.conf; \
-    printf '[tree]\nname=tree\nbaseurl=%s/x86_64/os/\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-x86_64\n' "$TREE" > /etc/tree.repos.d/tree.repo; \
+    printf '[tree]\nname=tree\nbaseurl=%s/%s/os/\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary\n' "$TREE" "$(uname -m)" > /etc/tree.repos.d/tree.repo; \
     rm -rf /var/cache/libdnf5; dnf -q makecache; \
     echo "$TREE_SHA256  $(ls /var/cache/libdnf5/tree-*/repodata/repomd.xml)" | sha256sum -c -; \
     echo 'cacheonly=metadata' >> /etc/dnf/dnf.conf; \
@@ -28,11 +28,11 @@ ARG XORG_KEY
 ARG XVFB_SHA256
 ARG XVFB_COMMON_SHA256
 COPY get-rpm.sh /
-RUN set -eu; dnf -y install distribution-gpg-keys; mkdir -p /rpms/viewer /rpms/test /rpms/build; \
-    cd /rpms/viewer; /get-rpm.sh "$X264_KEY" "$X264_SHA256" "$X264_TREE/x86_64/os/Packages/x/x264-libs-$X264_VERSION.x86_64.rpm"; \
-    cd /rpms/build; /get-rpm.sh "$X264_KEY" "$X264_DEVEL_SHA256" "$X264_TREE/x86_64/os/Packages/x/x264-devel-$X264_VERSION.x86_64.rpm"; \
-    cd /rpms/test; /get-rpm.sh "$XORG_KEY" "$XVFB_SHA256" "$XORG_URL/x86_64/xorg-x11-server-Xvfb-$XORG_VERSION.x86_64.rpm"; \
-    /get-rpm.sh "$XORG_KEY" "$XVFB_COMMON_SHA256" "$XORG_URL/x86_64/xorg-x11-server-common-$XORG_VERSION.x86_64.rpm"
+RUN set -eu; m=$(uname -m); dnf -y install distribution-gpg-keys; mkdir -p /rpms/viewer /rpms/test /rpms/build; \
+    cd /rpms/viewer; /get-rpm.sh "$X264_KEY" "$X264_SHA256" "$X264_TREE/$m/os/Packages/x/x264-libs-$X264_VERSION.$m.rpm"; \
+    cd /rpms/build; /get-rpm.sh "$X264_KEY" "$X264_DEVEL_SHA256" "$X264_TREE/$m/os/Packages/x/x264-devel-$X264_VERSION.$m.rpm"; \
+    cd /rpms/test; /get-rpm.sh "$XORG_KEY" "$XVFB_SHA256" "$XORG_URL/$m/xorg-x11-server-Xvfb-$XORG_VERSION.$m.rpm"; \
+    /get-rpm.sh "$XORG_KEY" "$XVFB_COMMON_SHA256" "$XORG_URL/$m/xorg-x11-server-common-$XORG_VERSION.$m.rpm"
 
 FROM archive AS viewer
 RUN --mount=type=bind,from=rpms,source=/rpms,target=/rpms dnf -y install /rpms/viewer/*.rpm opus libyuv pulseaudio-libs libxcb
@@ -58,7 +58,7 @@ RUN --mount=type=bind,from=rpms,source=/rpms,target=/rpms set -eu; \
     dnf -y builddep "./xorg-x11-server-$XORG_VERSION.src.rpm"; cd /; rm -r /tmp/xorg
 RUN set -eu; mkdir /tmp/rust; cd /tmp/rust; \
     for c in "rustc $RUSTC_SHA256" "cargo $CARGO_SHA256" "rust-std $RUST_STD_SHA256"; do \
-      f="${c% *}-$RUST_VERSION-x86_64-unknown-linux-gnu"; \
+      f="${c% *}-$RUST_VERSION-$(uname -m)-unknown-linux-gnu"; \
       curl -fsSL --retry 8 --proto =https --proto-redir =https -o "$f.tar.xz" "https://static.rust-lang.org/dist/$RUST_DATE/$f.tar.xz"; \
       echo "${c#* }  $f.tar.xz" | sha256sum -c -; \
       tar -xf "$f.tar.xz" --no-same-owner; "./$f/install.sh" --prefix=/usr/local --disable-ldconfig > /dev/null; \

@@ -5,6 +5,10 @@ export LC_ALL=C
 trap 'echo "${0##*/}: a command failed at line $LINENO (exit $?)" >&2' ERR
 die() { echo "${0##*/}: $*" >&2; exit 1; }
 
+# The processor type: that of this machine. Nothing is built for another one.
+case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) die "no release for the processor type $(uname -m)" ;; esac
+# shellcheck disable=SC2034 # read by collect.sh
+ARCHES=(amd64 arm64)
 DISTROS=(ubuntu-26.04 ubuntu-24.04 debian-13 debian-12 fedora-44)
 # The viewer's source is the same for every distribution; the build of this one packs it.
 # shellcheck disable=SC2034 # read by pack.sh
@@ -25,9 +29,10 @@ read_pins() { # <file>
     for n in FEDORA_44_KEY FEDORA_44_X264_KEY; do
         [[ "${!n}" =~ ^[0-9A-F]{40}$ ]] || die "$n is not a full fingerprint"
     done
-    for n in UBUNTU_2604_BASE UBUNTU_2404_BASE DEBIAN_13_BASE DEBIAN_12_BASE FEDORA_44_BASE; do
+    for n in UBUNTU_2604_BASE UBUNTU_2404_BASE DEBIAN_13_BASE DEBIAN_12_BASE FEDORA_44_BASE ARM64_DEBIAN_13_BASE; do
         [[ "${!n}" =~ @sha256:[0-9a-f]{64}$ ]] || die "$n does not name its container by digest"
     done
+    if [[ "$ARCH" == arm64 ]]; then for n in "${!ARM64_@}"; do declare -g "${n#ARM64_}=${!n}"; done; fi
     v="${VOXL_VERSION//./\\.}"
     [[ "$VOXL_TAG" =~ ^v$v-cove\.[0-9]+$ ]] || die "the tag $VOXL_TAG is not v$VOXL_VERSION-cove.<number>"
     [[ "$RELEASE_BUILD" =~ ^[1-9][0-9]*$ ]] || die "RELEASE_BUILD is not a number above 0"

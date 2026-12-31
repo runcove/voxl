@@ -5,7 +5,7 @@
 read_pins /pins.env
 pick_distro "$1"
 umask 022
-T=/tmp/pack V=voxl-$DISTRO-amd64 X=xvfb-$DISTRO-amd64
+T=/tmp/pack V=voxl-$DISTRO-$ARCH X=xvfb-$DISTRO-$ARCH
 mkdir -p "$T/$V" "$T/$X"
 pack() { # <archive> <folder> <name...>
     tar -C "$2" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --format=gnu -cf - "${@:3}" | gzip -9n > "/out/$1"

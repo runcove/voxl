@@ -1,11 +1,12 @@
 # Ready-made viewer and screen server
 
-A release of this repository holds, for x86-64, Ubuntu 26.04 and 24.04, Debian 13 and 12, and Fedora 44:
+A release of this repository holds, for Ubuntu 26.04 and 24.04, Debian 13 and 12, and Fedora 44, each for x86-64
+(`<type>` is `amd64`) and for 64-bit ARM (`arm64`):
 
 | File                            | What it is                                                                            |
 | ------------------------------- | ------------------------------------------------------------------------------------- |
-| `voxl-<distro>-amd64.tar.gz`    | the viewer, its licences, the list of its crates and a manifest                       |
-| `xvfb-<distro>-amd64.tar.gz`    | the distribution's Xvfb with smooth scrolling and private screen memory               |
+| `voxl-<distro>-<type>.tar.gz`   | the viewer, its licences, the list of its crates and a manifest                       |
+| `xvfb-<distro>-<type>.tar.gz`   | the distribution's Xvfb with smooth scrolling and private screen memory               |
 | `*.manifest`                    | what each was built from; `source_version` is the exact X server source               |
 | `voxl-source.tar.gz`            | complete source of the viewer: crate, patches, every crate it needs, these scripts    |
 | `xvfb-<distro>-source.tar.gz`   | complete source of that Xvfb: the distribution's source package, patch, these scripts |
@@ -33,8 +34,8 @@ The first command shows that this repository's `main` made the list, the second 
 
     release/build.sh ubuntu-26.04 /tmp/work /tmp/out
 
-needs podman. It fetches the sources and checks them against `pins.env`, compiles without a network, packs, and
-tests in clean containers. The workflows run the same script.
+needs podman, and builds for the processor type of the machine it runs on. It fetches the sources and checks them
+against `pins.env`, compiles without a network, packs, and tests in clean containers. The workflows run the same script.
 
 ## A new release
 

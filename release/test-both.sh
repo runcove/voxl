@@ -6,9 +6,9 @@ read_pins /pins.env
 pick_distro "$1"
 export HOME=/tmp/home XAUTHORITY=/tmp/home/xauth
 mkdir -p "$HOME"
-tar -xzf "/out/voxl-$DISTRO-amd64.tar.gz" -C /tmp
-tar -xzf "/out/xvfb-$DISTRO-amd64.tar.gz" -C /tmp
-X=/tmp/xvfb-$DISTRO-amd64/Xvfb V=/tmp/voxl-$DISTRO-amd64/voxl
+tar -xzf "/out/voxl-$DISTRO-$ARCH.tar.gz" -C /tmp
+tar -xzf "/out/xvfb-$DISTRO-$ARCH.tar.gz" -C /tmp
+X=/tmp/xvfb-$DISTRO-$ARCH/Xvfb V=/tmp/voxl-$DISTRO-$ARCH/voxl
 
 if [[ "$FAMILY" == fedora ]]; then
     have="$(rpm -q --qf '%{SOURCERPM}' xorg-x11-server-Xvfb)" have="${have#xorg-x11-server-}" have="${have%.src.rpm}"

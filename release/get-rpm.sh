@@ -9,7 +9,7 @@ file=${url##*/}
 curl -fsSL --retry 8 --proto =https --proto-redir =https -o "$file" "$url"
 echo "$sha256  $file" | sha256sum -c -
 keys="$(mktemp -d)"
-rpmkeys --dbpath "$keys" --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-x86_64 /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-44
+rpmkeys --dbpath "$keys" --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-44
 # Fails for a package that is damaged or signed by none of these keys; one that is not signed at all has no such line.
 said="$(rpmkeys --dbpath "$keys" -Kv "$file")" || { echo "$said" >&2; exit 1; }
 grep -qE "^ *Header OpenPGP .* signature, key fingerprint: $fingerprint: OK$" <<< "$said" || { echo "$file is not signed by $fingerprint: $said" >&2; exit 1; }

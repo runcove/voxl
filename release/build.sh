@@ -1,5 +1,6 @@
 #!/bin/bash
-# build.sh <distro> <work folder> <out folder>: builds, packs and tests both programs for one distribution.
+# build.sh <distro> <work folder> <out folder>: builds, packs and tests both programs for one distribution,
+# for the processor type of this machine.
 # The same here and in the workflow. Needs podman, and nothing else. Both folders must not exist or be empty.
 # JOBS: how many compile jobs at once (default: every processor). PINS: another pins file, to try a change.
 # NETWORK: the podman network of the steps that download (default: podman's own; "host" where that one has no way out).
@@ -9,7 +10,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 pins="$(realpath "${PINS:-$here/pins.env}")"
 read_pins "$pins"
 pick_distro "$1"
-[[ "$(uname -m)" == x86_64 ]] || die "only x86-64 is built"
 for d in "$2" "$3"; do
     mkdir -p "$d"
     [[ -z "$(ls -A "$d")" ]] || die "$d is not empty"

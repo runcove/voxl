@@ -28,7 +28,7 @@ cd "$S"
 export HOME=/work/home CARGO_HOME=/work/home CARGO_TARGET_DIR=/work/target
 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --frozen --bin voxl -j "$jobs" > /work/viewer.log 2>&1 \
     || { tail -n 40 /work/viewer.log >&2; die "the viewer does not compile"; }
-cargo metadata --frozen --format-version 1 --filter-platform x86_64-unknown-linux-gnu > /work/metadata.json
+cargo metadata --frozen --format-version 1 --filter-platform "$(uname -m)-unknown-linux-gnu" > /work/metadata.json
 echo "viewer: compiled in $((SECONDS - start)) s"
 
 # The screen server: the distribution's package build, as it does it, with our patch.

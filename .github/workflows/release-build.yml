@@ -9,6 +9,10 @@ on:
       - '.github/workflows/release-*.yml'
   workflow_dispatch:
   workflow_call:
+    outputs:
+      sums:
+        description: The sha256 of SHA256SUMS. The artifact "release" is believed only if it has this one.
+        value: ${{ jobs.collect.outputs.sums }}
 
 permissions: {}
 
@@ -17,39 +21,62 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    name: Build for ${{ matrix.distro }}, ${{ matrix.arch }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+  # A job for each processor type, not one matrix for both: the jobs of a matrix write into the same outputs, so the
+  # arm64 machines, whose image GitHub does not make itself, could set the checksums of the amd64 files.
+  amd64:
+    name: Build for ${{ matrix.distro }}, amd64
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
-    strategy:
+    strategy: &systems
       matrix:
         distro: [ubuntu-26.04, ubuntu-24.04, debian-13, debian-12, fedora-44]
-        arch: [amd64, arm64]
-    steps:
+    outputs: &checksums
+      ubuntu-26-04: ${{ steps.build.outputs.ubuntu-26-04 }}
+      ubuntu-24-04: ${{ steps.build.outputs.ubuntu-24-04 }}
+      debian-13: ${{ steps.build.outputs.debian-13 }}
+      debian-12: ${{ steps.build.outputs.debian-12 }}
+      fedora-44: ${{ steps.build.outputs.fedora-44 }}
+    steps: &build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build, pack and test
+        id: build
         env:
           DISTRO: ${{ matrix.distro }}
-        run: release/build.sh "$DISTRO" "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+        run: |
+          release/build.sh "$DISTRO" "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+          sum="$(bash -c '. release/lib.sh; part_sum "$1"' - "$RUNNER_TEMP/out")"
+          echo "${DISTRO//./-}=$sum" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: part-${{ matrix.distro }}-${{ matrix.arch }}
+          name: part-${{ matrix.distro }}-${{ github.job }}
           path: ${{ runner.temp }}/out
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
 
+  arm64:
+    name: Build for ${{ matrix.distro }}, arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy: *systems
+    outputs: *checksums
+    steps: *build
+
   collect:
     name: Collect the files of the release
-    needs: build
+    needs: [amd64, arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.collect.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +85,15 @@ jobs:
         with:
           pattern: part-*
           path: ${{ runner.temp }}/parts
-      - run: release/collect.sh "$RUNNER_TEMP/parts" "$RUNNER_TEMP/release"
+      - run: release/collect-test.sh
+      - id: collect
+        env:
+          AMD64: ${{ toJSON(needs.amd64.outputs) }}
+          ARM64: ${{ toJSON(needs.arm64.outputs) }}
+        run: |
+          release/collect.sh "$RUNNER_TEMP/parts" "$RUNNER_TEMP/release" "$AMD64" "$ARM64"
+          sum="$(sha256sum < "$RUNNER_TEMP/release/SHA256SUMS")"
+          echo "sums=${sum%% *}" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release

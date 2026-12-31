@@ -89,7 +89,11 @@ jobs:
           name: release
           path: release
       - name: Sign, and check the signature
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
         run: |
+          # Every job of the run can write to its store of artifacts, but only "Collect" into this output.
+          echo "$SUMS  release/SHA256SUMS" | sha256sum -c --strict -
           (cd release && sha256sum -c --strict SHA256SUMS)
           curl -fsSL --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/cosign" "$COSIGN"
           echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum -c -
@@ -125,7 +129,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE: ${{ needs.name.outputs.release }}
+          SUMS: ${{ needs.build.outputs.sums }}
         run: |
+          # As above. The signature alone would also be good for an older release's list.
+          echo "$SUMS  release/SHA256SUMS" | sha256sum -c --strict -
+          diff <({ cut -c 67- release/SHA256SUMS; printf '%s\n' SHA256SUMS SHA256SUMS.sigstore.json; } | LC_ALL=C sort) <(find release -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
           [[ "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-cove\.[0-9]+-build\.[1-9][0-9]*$ ]]
           curl -fsSL --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/cosign" "$COSIGN"
           echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum -c -

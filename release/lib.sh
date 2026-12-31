@@ -14,6 +14,10 @@ DISTROS=(ubuntu-26.04 ubuntu-24.04 debian-13 debian-12 fedora-44)
 # shellcheck disable=SC2034 # read by pack.sh
 SOURCE_DISTRO=ubuntu-26.04
 
+part_sum() { # <folder>: one checksum for all files in it, names included
+    (cd "$1" && sha256sum -- *) | sha256sum | cut -d' ' -f1
+}
+
 read_pins() { # <file>
     local n v
     if grep -vE '^(#.*|[A-Z][A-Z0-9_]*=[A-Za-z0-9._+~:/@-]+)?$' "$1" >&2; then die "$1 has a line that is no pin"; fi
